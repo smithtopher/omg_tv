@@ -551,7 +551,7 @@ fun DownloadsScreen(onOpenLibrary: () -> Unit) {
 @Composable
 fun SettingsScreen(onSaved: () -> Unit) {
     val ctx = LocalContext.current
-    var server by remember { mutableStateOf(Api.baseUrl.ifEmpty { "http://192.168.0.2:32400" }) }
+    var server by remember { mutableStateOf(Api.baseUrl.ifEmpty { "http://192.168.0.2:32500" }) }
     var token by remember { mutableStateOf(Api.token) }
     var status by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
@@ -583,7 +583,7 @@ fun SettingsScreen(onSaved: () -> Unit) {
 
     Column(verticalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.width(720.dp)) {
         Text("Server", style = MaterialTheme.typography.titleLarge)
-        TvTextField(server, { server = it }, "http://192.168.x.x:32400", Modifier.fillMaxWidth())
+        TvTextField(server, { server = it }, "http://192.168.x.x:32500", Modifier.fillMaxWidth())
         TvTextField(token, { token = it }, "Access token (optional)", Modifier.fillMaxWidth())
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(onClick = { test(save = true) }) { Text("Save") }

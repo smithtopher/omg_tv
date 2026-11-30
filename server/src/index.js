@@ -10,7 +10,7 @@ import * as library from './library.js';
 import * as hls from './transcode.js';
 import { IMG } from './tmdb.js';
 
-const DISCOVERY_PORT = 32414;
+const DISCOVERY_PORT = 32515;
 const MIME = {
   '.mkv': 'video/x-matroska', '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm',
   '.avi': 'video/x-msvideo', '.mov': 'video/quicktime', '.ts': 'video/mp2t', '.m2ts': 'video/mp2t',

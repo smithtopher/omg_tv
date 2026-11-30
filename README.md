@@ -7,9 +7,9 @@ can't decode it.
 
 ```
 Fire TV app (Kotlin, Compose for TV, Media3/ExoPlayer)
-        │  HTTP on your LAN (UDP 32414 for auto-discovery)
+        │  HTTP on your LAN (UDP 32515 for auto-discovery)
         ▼
-omg-tv server (Node, port 32400)
+omg-tv server (Node, port 32500)
   ├── omgwtfnzbs Newznab API ── search / latest (API key stays on the Mac)
   ├── TMDB ──────────────────── posters, backdrops, synopses (images proxied + cached)
   ├── SABnzbd API ───────────── grab, queue, history (key read from sabnzbd.ini)
@@ -29,7 +29,7 @@ $EDITOR .env          # OMG_API_KEY, TMDB_API_KEY
 npm start
 ```
 
-It prints the URL to use, e.g. `http://192.168.0.236:32400`. Open that URL in a browser
+It prints the URL to use, e.g. `http://192.168.0.236:32500`. Open that URL in a browser
 for a basic test page (search, downloads, library).
 
 SABnzbd's address and API key are read automatically from

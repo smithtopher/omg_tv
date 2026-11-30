@@ -162,7 +162,7 @@ object Api {
                 sock.broadcast = true
                 sock.soTimeout = 2500
                 val msg = "OMGTV?".toByteArray()
-                sock.send(DatagramPacket(msg, msg.size, InetAddress.getByName("255.255.255.255"), 32414))
+                sock.send(DatagramPacket(msg, msg.size, InetAddress.getByName("255.255.255.255"), 32515))
                 val buf = ByteArray(1024)
                 val pkt = DatagramPacket(buf, buf.size)
                 try {

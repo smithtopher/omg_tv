@@ -41,7 +41,7 @@ const resolveSabDir = (d) => (d ? (path.isAbsolute(d) ? d : path.join(os.homedir
 
 export const config = {
   root: ROOT,
-  port: Number(env.PORT || 32400),
+  port: Number(env.PORT || 32500),
   accessToken: env.ACCESS_TOKEN || '',
   tmdbKey: env.TMDB_API_KEY || '',
   omg: {
