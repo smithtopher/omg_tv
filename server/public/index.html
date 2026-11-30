@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>omg-tv server</title>
+<style>
+  :root { color-scheme: dark; --bg:#111; --fg:#eee; --mute:#999; --acc:#e5a00d; }
+  body { background:var(--bg); color:var(--fg); font:14px/1.4 system-ui, sans-serif; margin:0 auto; max-width:1000px; padding:16px; }
+  h1 { font-size:18px } h2 { font-size:15px; margin-top:28px; color:var(--acc) }
+  input, select, button { font:inherit; padding:6px 10px; background:#222; color:var(--fg); border:1px solid #333; border-radius:6px }
+  button { cursor:pointer } button:hover { border-color:var(--acc) }
+  table { width:100%; border-collapse:collapse } td { padding:5px 6px; border-bottom:1px solid #222; vertical-align:top }
+  .mute { color:var(--mute); font-size:12px } video { width:100%; margin-top:12px; background:#000 }
+</style>
+</head>
+<body>
+<h1>omg-tv server <span id="status" class="mute"></span></h1>
+
+<h2>Search omgwtfnzbs</h2>
+<form id="sf"><input id="q" placeholder="Search…" size="40"> <select id="cat"><option value="all">All</option><option value="movies">Movies</option><option value="tv">TV</option></select> <button>Search</button> <button type="button" id="latest">Latest</button></form>
+<table id="results"></table>
+
+<h2>Downloads</h2>
+<table id="dl"></table>
+
+<h2>Library</h2>
+<table id="lib"></table>
+<video id="v" controls hidden></video>
+
+<script>
+const $ = (s) => document.querySelector(s);
+const api = async (p, opt) => { const r = await fetch(p, opt); const j = await r.json(); if (!r.ok) throw new Error(j.error); return j; };
+const gb = (b) => (b / 1e9).toFixed(2) + ' GB';
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;' }[c]));
+
+function showResults(items) {
+  $('#results').innerHTML = items.map((r) => `<tr><td>${esc(r.name)}<div class="mute">${esc(r.title)}</div></td><td>${gb(r.size)}</td><td><button data-id="${r.id}">Download</button></td></tr>`).join('') || '<tr><td class="mute">No results</td></tr>';
+}
+$('#sf').onsubmit = async (e) => { e.preventDefault(); try { showResults((await api(`/api/search?q=${encodeURIComponent($('#q').value)}&cat=${$('#cat').value}`)).items); } catch (err) { alert(err.message); } };
+$('#latest').onclick = async () => { try { showResults((await api(`/api/browse?cat=${$('#cat').value}`)).items); } catch (err) { alert(err.message); } };
+$('#results').onclick = async (e) => { const id = e.target.dataset.id; if (!id) return; e.target.disabled = true; try { await api('/api/grab', { method:'POST', body: JSON.stringify({ id }) }); e.target.textContent = 'Queued ✓'; refresh(); } catch (err) { alert(err.message); e.target.disabled = false; } };
+
+async function refresh() {
+  try {
+    const { queue, history } = await api('/api/downloads');
+    $('#dl').innerHTML = [...queue.items.map((q) => `<tr><td>${esc(q.name)}</td><td>${q.status} ${q.percent}%</td><td>${esc(q.timeLeft)}</td></tr>`),
+      ...history.slice(0, 10).map((h) => `<tr><td>${esc(h.name)}</td><td>${esc(h.status)}</td><td class="mute">${esc(h.failMessage || '')}</td></tr>`)].join('') || '<tr><td class="mute">Nothing yet</td></tr>';
+  } catch (err) { $('#dl').innerHTML = `<tr><td>${esc(err.message)}</td></tr>`; }
+}
+async function loadLib() {
+  const { items } = await api('/api/library');
+  $('#lib').innerHTML = items.map((i) => `<tr><td>${esc(i.name)}<div class="mute">${esc(i.file)}</div></td><td>${gb(i.size)}</td><td><button data-play="${i.id}">Play</button></td></tr>`).join('') || '<tr><td class="mute">Empty</td></tr>';
+}
+$('#lib').onclick = async (e) => {
+  const id = e.target.dataset.play; if (!id) return;
+  // Browsers can't play MKV/HEVC, so ask for browser-ish caps (forces HLS) — Safari plays HLS natively.
+  const r = await api(`/api/media/${id}/play?video=h264&audio=aac,mp3&maxHeight=1080`, { method:'POST', body: JSON.stringify({ clientId:'web' }) });
+  const v = $('#v'); v.hidden = false; v.src = r.url; v.play();
+};
+api('/api/status').then((s) => $('#status').textContent = `· ${s.name} · SAB ${s.sab ? 'ok' : 'DOWN'} · indexer key ${s.indexer ? 'set' : 'missing'}`);
+refresh(); loadLib(); setInterval(refresh, 3000);
+</script>
+</body>
+</html>

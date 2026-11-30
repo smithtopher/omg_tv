@@ -1,0 +1,10 @@
+node_modules/
+.env
+data/
+cache/
+.gradle/
+build/
+local.properties
+*.apk
+.idea/
+.DS_Store

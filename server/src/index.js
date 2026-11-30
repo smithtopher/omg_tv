@@ -1,0 +1,235 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import dgram from 'node:dgram';
+import { config } from './config.js';
+import * as nzb from './newznab.js';
+import * as sab from './sab.js';
+import * as library from './library.js';
+import * as hls from './transcode.js';
+import { IMG } from './tmdb.js';
+
+const DISCOVERY_PORT = 32414;
+const MIME = {
+  '.mkv': 'video/x-matroska', '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm',
+  '.avi': 'video/x-msvideo', '.mov': 'video/quicktime', '.ts': 'video/mp2t', '.m2ts': 'video/mp2t',
+  '.m3u8': 'application/vnd.apple.mpegurl', '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css',
+};
+
+// Default to what a Fire TV Stick 4K can decode; the app sends its real list.
+const DEFAULT_CAPS = { video: ['h264', 'hevc'], audio: ['aac', 'ac3', 'eac3', 'mp3', 'opus', 'flac', 'vorbis'], maxHeight: 2160 };
+
+function parseCaps(q) {
+  return {
+    video: q.get('video') ? q.get('video').split(',') : DEFAULT_CAPS.video,
+    audio: q.get('audio') ? q.get('audio').split(',') : DEFAULT_CAPS.audio,
+    maxHeight: Number(q.get('maxHeight') || DEFAULT_CAPS.maxHeight),
+  };
+}
+
+const send = (res, status, body) => {
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(body));
+};
+
+async function readJson(req) {
+  let s = '';
+  for await (const chunk of req) s += chunk;
+  return s ? JSON.parse(s) : {};
+}
+
+function serveFile(req, res, file, { cache = false } = {}) {
+  let st;
+  try {
+    st = fs.statSync(file);
+  } catch {
+    return send(res, 404, { error: 'not found' });
+  }
+  const type = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
+  const headers = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': cache ? 'max-age=3600' : 'no-cache' };
+  const range = req.headers.range?.match(/bytes=(\d*)-(\d*)/);
+  if (range) {
+    let start = range[1] ? Number(range[1]) : st.size - Number(range[2]);
+    let end = range[1] && range[2] ? Number(range[2]) : st.size - 1;
+    if (start >= st.size || start < 0) {
+      res.writeHead(416, { 'Content-Range': `bytes */${st.size}` });
+      return res.end();
+    }
+    end = Math.min(end, st.size - 1);
+    res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${st.size}`, 'Content-Length': end - start + 1 });
+    if (req.method === 'HEAD') return res.end();
+    fs.createReadStream(file, { start, end }).pipe(res);
+  } else {
+    res.writeHead(200, { ...headers, 'Content-Length': st.size });
+    if (req.method === 'HEAD') return res.end();
+    fs.createReadStream(file).pipe(res);
+  }
+}
+
+const IMG_DIR = path.join(config.cacheDir, 'img');
+fs.mkdirSync(IMG_DIR, { recursive: true });
+
+async function serveImage(req, res, size, name) {
+  const file = path.join(IMG_DIR, `${size}_${name}`);
+  if (!fs.existsSync(file)) {
+    try {
+      const r = await fetch(`${IMG}/${size}/${name}`);
+      if (!r.ok) return send(res, r.status, { error: 'image fetch failed' });
+      await fs.promises.writeFile(file, Buffer.from(await r.arrayBuffer()));
+    } catch (e) {
+      return send(res, 502, { error: e.message });
+    }
+  }
+  res.writeHead(200, { 'Content-Type': name.endsWith('.png') ? 'image/png' : 'image/jpeg', 'Cache-Control': 'max-age=604800' });
+  fs.createReadStream(file).pipe(res);
+}
+
+// ---- routes -------------------------------------------------------------
+const routes = [];
+const route = (method, pattern, fn) => routes.push({ method, re: new RegExp(`^${pattern}$`), fn });
+
+route('GET', '/api/status', async () => {
+  let sabOk = true;
+  try {
+    await sab.queue();
+  } catch {
+    sabOk = false;
+  }
+  return { name: os.hostname(), sab: sabOk, indexer: !!config.omg.apiKey, mediaDirs: config.mediaDirs };
+});
+
+route('GET', '/api/browse', async ({ q }) => ({
+  items: await nzb.latest({ cat: q.get('cat') || 'all', offset: Number(q.get('offset') || 0) }),
+}));
+
+route('GET', '/api/search', async ({ q }) => ({
+  items: await nzb.search({ q: q.get('q') || '', cat: q.get('cat') || 'all', offset: Number(q.get('offset') || 0) }),
+}));
+
+route('POST', '/api/grab', async ({ body }) => {
+  const rel = nzb.getRelease(body.id);
+  if (!rel) throw Object.assign(new Error('Unknown release; search again'), { status: 404 });
+  return sab.addUrl({ url: rel.link, name: rel.title, category: rel.category });
+});
+
+route('GET', '/api/downloads', async () => {
+  const [queue, history] = await Promise.all([sab.queue(), sab.history(30)]);
+  return { queue, history };
+});
+route('DELETE', '/api/downloads/(\\w+)', async ({ m, q }) => sab.remove(m[1], { deleteFiles: q.get('files') === '1' }));
+route('POST', '/api/downloads/pause', async () => sab.pauseResume(true));
+route('POST', '/api/downloads/resume', async () => sab.pauseResume(false));
+
+route('GET', '/api/library', async () => ({ items: await library.scan() }));
+
+function mediaOr404(id) {
+  const item = library.get(id);
+  if (!item) throw Object.assign(new Error('Unknown media id (rescan library)'), { status: 404 });
+  return item;
+}
+
+route('GET', '/api/media/(\\w+)', async ({ m, q }) => {
+  const item = mediaOr404(m[1]);
+  const info = await library.probe(item.path);
+  const decision = library.decide(info, parseCaps(q));
+  const { path: _p, ...pub } = item;
+  return { ...pub, info, decision: { mode: decision.mode, reasons: decision.reasons } };
+});
+
+// Start playback: returns a URL the TV should hand to ExoPlayer.
+route('POST', '/api/media/(\\w+)/play', async ({ m, q, body }) => {
+  const item = mediaOr404(m[1]);
+  const caps = parseCaps(q);
+  const info = await library.probe(item.path);
+  const decision = library.decide(info, caps);
+  const startAt = Number(body.start || 0);
+  const forceHls = body.forceHls === true;
+  if (decision.mode === 'direct' && !forceHls) {
+    return { mode: 'direct', url: `/media/${item.id}/file${path.extname(item.path)}`, start: startAt, duration: info.duration };
+  }
+  const d = decision.mode === 'direct'
+    ? { copyVideo: true, copyAudio: true, audioStream: info.audio.find((a) => a.default) || info.audio[0] }
+    : decision;
+  const r = await hls.start({ mediaId: item.id, file: item.path, start: startAt, decision: d, caps, clientId: body.clientId });
+  return { mode: 'hls', url: r.playlist, sessionId: r.sessionId, start: r.start, duration: info.duration, reasons: decision.reasons };
+});
+
+route('DELETE', '/api/hls/(\\w+)', async ({ m }) => {
+  hls.stop(m[1]);
+  return { ok: true };
+});
+
+route('POST', '/api/media/(\\w+)/progress', async ({ m, body }) => {
+  const position = Number(body.position || 0);
+  const duration = Number(body.duration || 0);
+  const watched = duration > 0 && position / duration > 0.92;
+  library.progress.set(m[1], { position: watched ? 0 : position, duration, watched, at: Date.now() });
+  return { ok: true, watched };
+});
+
+// ---- server -------------------------------------------------------------
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://x');
+  const p = url.pathname;
+
+  if (config.accessToken && (p.startsWith('/api') || p.startsWith('/media') || p.startsWith('/hls'))) {
+    const token = req.headers['x-token'] || url.searchParams.get('token');
+    if (token !== config.accessToken) return send(res, 401, { error: 'bad token' });
+  }
+
+  // Media bytes
+  let m;
+  if ((m = p.match(/^\/img\/(w\d+|original)\/([\w-]+\.(?:jpg|png))$/))) return serveImage(req, res, m[1], m[2]);
+  if ((m = p.match(/^\/media\/(\w+)\/file(\.\w+)?$/))) {
+    const item = library.get(m[1]);
+    return item ? serveFile(req, res, item.path) : send(res, 404, { error: 'not found' });
+  }
+  if ((m = p.match(/^\/hls\/(\w+)\/([\w.-]+)$/))) {
+    const f = hls.filePath(m[1], m[2]);
+    return f ? serveFile(req, res, f) : send(res, 404, { error: 'session gone' });
+  }
+
+  for (const r of routes) {
+    if (r.method !== req.method) continue;
+    const match = p.match(r.re);
+    if (!match) continue;
+    try {
+      const body = req.method === 'POST' ? await readJson(req) : {};
+      return send(res, 200, await r.fn({ m: match, q: url.searchParams, body, req }));
+    } catch (e) {
+      console.error(`${req.method} ${p}:`, e.message);
+      return send(res, e.status || 500, { error: e.message });
+    }
+  }
+
+  // Tiny web UI for testing from a laptop browser
+  if (req.method === 'GET' && (p === '/' || p === '/index.html')) {
+    return serveFile(req, res, path.join(config.root, 'public/index.html'));
+  }
+  send(res, 404, { error: 'no route' });
+});
+
+server.listen(config.port, '0.0.0.0', () => {
+  const ips = Object.values(os.networkInterfaces()).flat().filter((i) => i && i.family === 'IPv4' && !i.internal).map((i) => i.address);
+  console.log(`omg-tv server on port ${config.port}  →  ${ips.map((ip) => `http://${ip}:${config.port}`).join('  ')}`);
+  console.log(`SABnzbd: ${config.sab.url} (key ${config.sab.apiKey ? 'found' : 'MISSING'})  indexer key: ${config.omg.apiKey ? 'set' : 'MISSING'}`);
+  console.log(`Library dirs: ${config.mediaDirs.join(', ')}`);
+});
+
+// LAN discovery: the TV broadcasts "OMGTV?" and we answer with our port.
+const udp = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+udp.on('message', (msg, rinfo) => {
+  if (msg.toString().trim() !== 'OMGTV?') return;
+  const reply = Buffer.from(JSON.stringify({ app: 'omgtv', name: os.hostname(), port: config.port }));
+  udp.send(reply, rinfo.port, rinfo.address);
+});
+udp.on('error', (e) => console.warn('discovery disabled:', e.message));
+udp.bind(DISCOVERY_PORT);
+
+const shutdown = () => {
+  hls.stopAll();
+  process.exit(0);
+};
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);
