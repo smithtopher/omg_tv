@@ -1,7 +1,7 @@
 # Builds the server for every platform and the signed Fire TV app, tests them, and publishes a
 # GitHub release. Runs when you push a version tag:
 #
-#   git tag v0.3.1 && git push origin v0.3.1
+#   git tag v0.3.2 && git push origin v0.3.2
 #
 # Can also be run by hand (Actions tab → Release → Run workflow) to build and test without publishing.
 #
@@ -78,8 +78,9 @@ jobs:
           ${{ matrix.run }} ./${{ matrix.bin }} > server.log 2>&1 &
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:32511/admin/api/state && break; sleep 1; done
           echo
-          curl -sf http://127.0.0.1:32511/ | grep -q '<title>WTFlicks setup</title>'
-          curl -sf http://127.0.0.1:32511/watch | grep -q '<title>WTFlicks</title>'
+          # Save, then search: grep -q exiting early would make curl fail with "write error" under pipefail.
+          curl -sf -o setup.html http://127.0.0.1:32511/ && grep -q '<title>WTFlicks setup</title>' setup.html
+          curl -sf -o watch.html http://127.0.0.1:32511/watch && grep -q '<title>WTFlicks</title>' watch.html
           curl -sf -o /dev/null http://127.0.0.1:32511/watch/hls.min.js
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:32511/api/status)" = 401
           cat server.log
