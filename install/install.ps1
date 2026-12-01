@@ -4,7 +4,8 @@
 #
 # Installs the server for the current user, installs ffmpeg with winget if needed, starts it now
 # and at every sign-in (hidden, no window), allows it through the firewall on private networks,
-# then opens the setup page. Re-run to update. To uninstall:
+# adds Start menu shortcuts (start, stop, setup page, watch), then opens the setup page.
+# Re-run to update. To uninstall:
 #
 #   & ([scriptblock]::Create((irm https://github.com/smithtopher/omg_tv/releases/latest/download/install.ps1))) -Uninstall
 param([switch]$Uninstall)
@@ -17,6 +18,9 @@ $Port    = if ($env:PORT) { $env:PORT } else { '32500' }
 $Dir     = Join-Path $env:LOCALAPPDATA 'WTFlicks'
 $Exe     = Join-Path $Dir 'wtflicks.exe'
 $Launcher = Join-Path $Dir 'start-hidden.vbs'
+$Control = Join-Path $Dir 'control.vbs'
+$Icon    = Join-Path $Dir 'wtflicks.ico'
+$Menu    = Join-Path ([Environment]::GetFolderPath('Programs')) 'WTFlicks'
 $Task    = 'WTFlicks server'
 
 function Say($m)  { Write-Host "==> $m" -ForegroundColor Yellow }
@@ -31,7 +35,8 @@ if ($Uninstall) {
   Say 'Removing WTFlicks server'
   Unregister-ScheduledTask -TaskName $Task -Confirm:$false -ErrorAction SilentlyContinue
   Stop-Server
-  Remove-Item $Exe, $Launcher -Force -ErrorAction SilentlyContinue
+  Remove-Item $Exe, $Launcher, $Control, $Icon -Force -ErrorAction SilentlyContinue
+  Remove-Item $Menu -Recurse -Force -ErrorAction SilentlyContinue
   Say "Done. Settings were kept in $env:APPDATA\WTFlicks (delete it to remove them too)."
   return
 }
@@ -41,7 +46,9 @@ if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { Warn 'ARM64 Windows: using the x6
 
 # ---- download -------------------------------------------------------------------------
 $Asset = 'wtflicks-windows-x64.exe'
-$Url = if ($Version -eq 'latest') { "https://github.com/$Repo/releases/latest/download/$Asset" } else { "https://github.com/$Repo/releases/download/$Version/$Asset" }
+$Base = if ($Version -eq 'latest') { "https://github.com/$Repo/releases/latest/download" } else { "https://github.com/$Repo/releases/download/$Version" }
+if ($env:WTFLICKS_URL) { $Base = $env:WTFLICKS_URL }   # mirror / testing
+$Url = "$Base/$Asset"
 Say "Downloading $Asset ($Version)"
 New-Item -ItemType Directory -Force -Path $Dir | Out-Null
 $Tmp = Join-Path $env:TEMP "wtflicks-$([guid]::NewGuid()).exe"
@@ -96,8 +103,69 @@ Register-ScheduledTask -TaskName $Task -Action $action -Trigger $trigger -Settin
 Start-ScheduledTask -TaskName $Task
 Say 'Running now and at every sign-in'
 
+# ---- Start menu: start / stop / setup page / watch ------------------------------------------
+# control.vbs start|stop: no console window, a short message saying what happened.
+@"
+Set sh = CreateObject("WScript.Shell")
+Set wmi = GetObject("winmgmts:\\.\root\cimv2")
+Function Running()
+  Set Running = wmi.ExecQuery("SELECT * FROM Win32_Process WHERE Name='wtflicks.exe'")
+End Function
+Setup = "http://localhost:$Port"
+If WScript.Arguments.Count > 0 Then Action = LCase(WScript.Arguments(0)) Else Action = "start"
+Quiet = WScript.Arguments.Count > 1  ' "quiet": no message boxes (for tests)
+Sub Tell(text, kind)
+  If Not Quiet Then MsgBox text, kind, "WTFlicks"
+End Sub
+If Action = "stop" Then
+  Set procs = Running()
+  If procs.Count = 0 Then
+    Tell "The WTFlicks server isn't running.", 64
+  Else
+    For Each p In procs : p.Terminate() : Next
+    Tell "The WTFlicks server has stopped." & vbCrLf & vbCrLf & "It starts again when you sign in, or from Start WTFlicks server.", 64
+  End If
+Else
+  If Running().Count > 0 Then
+    Tell "The WTFlicks server is already running." & vbCrLf & vbCrLf & "Setup page: " & Setup, 64
+  Else
+    sh.Environment("PROCESS")("PORT") = "$Port"
+    sh.Run """$Exe""", 0, False
+    WScript.Sleep 3000
+    If Running().Count > 0 Then
+      Tell "The WTFlicks server is running." & vbCrLf & vbCrLf & "Setup page: " & Setup & vbCrLf & "Watch: " & Setup & "/watch", 64
+    Else
+      Tell "The WTFlicks server didn't start. Its log is in " & sh.ExpandEnvironmentStrings("%APPDATA%") & "\WTFlicks\server.log", 48
+    End If
+  End If
+End If
+"@ | Set-Content -Encoding ASCII $Control
+
+try { Invoke-WebRequest -Uri "$Base/wtflicks.ico" -OutFile $Icon -UseBasicParsing } catch { $Icon = $null }
+New-Item -ItemType Directory -Force -Path $Menu | Out-Null
+$shell = New-Object -ComObject WScript.Shell
+function Add-Shortcut($name, $arg, $desc) {
+  $l = $shell.CreateShortcut((Join-Path $Menu "$name.lnk"))
+  $l.TargetPath = Join-Path $env:WINDIR 'System32\wscript.exe'
+  $l.Arguments = "`"$Control`" $arg"
+  $l.WorkingDirectory = $Dir
+  $l.Description = $desc
+  if ($Icon) { $l.IconLocation = "$Icon,0" }
+  $l.Save()
+}
+function Add-Link($name, $url) {
+  $lines = @('[InternetShortcut]', "URL=$url")
+  if ($Icon) { $lines += "IconFile=$Icon", 'IconIndex=0' }
+  $lines | Set-Content -Encoding ASCII (Join-Path $Menu "$name.url")
+}
+Add-Shortcut 'Start WTFlicks server' 'start' 'Start the WTFlicks server'
+Add-Shortcut 'Stop WTFlicks server' 'stop' 'Stop the WTFlicks server'
+Add-Link 'WTFlicks setup' "http://localhost:$Port"
+Add-Link 'Watch WTFlicks' "http://localhost:$Port/watch"
+Say 'Added WTFlicks to the Start menu (start, stop, setup page, watch)'
+
 # ---- done --------------------------------------------------------------------------------
 Start-Sleep -Seconds 3
 $ip = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue | Where-Object { $_.PrefixOrigin -in 'Dhcp', 'Manual' -and $_.IPAddress -notlike '169.254*' } | Select-Object -First 1).IPAddress
 Say "Finish setup in a browser: http://$(if ($ip) { $ip } else { 'localhost' }):$Port"
-Start-Process "http://localhost:$Port"
+try { Start-Process "http://localhost:$Port" } catch {}   # no browser (e.g. a server): just print the address

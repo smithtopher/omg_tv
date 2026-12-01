@@ -30,7 +30,8 @@ irm https://github.com/smithtopher/omg_tv/releases/latest/download/install.ps1 |
 
 The installer puts the server in your user folder, installs **ffmpeg** if it's missing (Homebrew,
 apt/dnf/pacman, or winget), starts it now and every time you log in, and opens the setup page.
-Run it again to update.
+Run it again to update. On Windows it also adds a **WTFlicks** folder to the Start menu with
+**Start WTFlicks server**, **Stop WTFlicks server**, **WTFlicks setup** and **Watch WTFlicks**.
 
 <details><summary>Manual install / uninstall</summary>
 
