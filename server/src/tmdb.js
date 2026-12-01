@@ -103,3 +103,90 @@ export async function episode(tvId, season, ep) {
     return r ? { name: r.name, overview: r.overview || '', still: img(r.still_path, 'w500'), airDate: r.air_date || null } : null;
   });
 }
+
+// ---- catalog (browse TMDB directly, not just what's on the indexer) ------------------
+
+const listCache = new Map(); // short-lived: trending/popular change daily
+async function fresh(key, ttlMs, fn) {
+  const hit = listCache.get(key);
+  if (hit && Date.now() - hit.at < ttlMs) return hit.value;
+  const value = await fn();
+  listCache.set(key, { at: Date.now(), value });
+  return value;
+}
+
+const LISTS = {
+  'movie:trending': '/trending/movie/week',
+  'movie:popular': '/movie/popular',
+  'movie:top_rated': '/movie/top_rated',
+  'movie:now_playing': '/movie/now_playing',
+  'tv:trending': '/trending/tv/week',
+  'tv:popular': '/tv/popular',
+  'tv:top_rated': '/tv/top_rated',
+  'tv:on_the_air': '/tv/on_the_air',
+};
+
+function need() {
+  if (!config.tmdbKey) throw Object.assign(new Error('TMDB_API_KEY is not set in server/.env'), { status: 500 });
+}
+
+export async function list(type, which, page = 1) {
+  need();
+  const p = LISTS[`${type}:${which}`];
+  if (!p) throw Object.assign(new Error(`unknown list ${type}/${which}`), { status: 404 });
+  return fresh(`${type}:${which}:${page}`, 3600_000, async () => {
+    const r = await get(p, { page });
+    return (r?.results || []).filter((x) => x.poster_path).map((x) => shape(x, type));
+  });
+}
+
+export async function searchCatalog(q) {
+  need();
+  if (!q.trim()) return [];
+  return fresh(`search:${q.toLowerCase()}`, 600_000, async () => {
+    const r = await get('/search/multi', { query: q, include_adult: 'false' });
+    return (r?.results || [])
+      .filter((x) => (x.media_type === 'movie' || x.media_type === 'tv') && (x.poster_path || x.popularity > 5))
+      .map((x) => shape(x, x.media_type));
+  });
+}
+
+export async function details(type, id) {
+  need();
+  return fresh(`details:${type}:${id}`, 6 * 3600_000, async () => {
+    const r = await get(`/${type}/${id}`, { append_to_response: 'external_ids' });
+    if (!r) throw Object.assign(new Error('not found on TMDB'), { status: 404 });
+    const d = {
+      ...shape(r, type),
+      genres: (r.genres || []).map((g) => g.name),
+      runtime: r.runtime || r.episode_run_time?.[0] || null,
+      tagline: r.tagline || '',
+      imdbId: r.external_ids?.imdb_id || r.imdb_id || null,
+      tvdbId: r.external_ids?.tvdb_id || null,
+    };
+    if (type === 'tv') {
+      d.seasons = (r.seasons || [])
+        .filter((s) => s.season_number > 0 && s.episode_count > 0)
+        .map((s) => ({ number: s.season_number, name: s.name, episodes: s.episode_count, poster: img(s.poster_path, 'w342'), airDate: s.air_date || null }));
+      d.status = r.status || null;
+    }
+    return d;
+  });
+}
+
+export async function season(tvId, n) {
+  need();
+  return fresh(`season:${tvId}:${n}`, 6 * 3600_000, async () => {
+    const r = await get(`/tv/${tvId}/season/${n}`);
+    if (!r) throw Object.assign(new Error('season not found'), { status: 404 });
+    return (r.episodes || []).map((e) => ({
+      season: e.season_number,
+      episode: e.episode_number,
+      name: e.name,
+      overview: e.overview || '',
+      still: img(e.still_path, 'w500'),
+      airDate: e.air_date || null,
+      runtime: e.runtime || null,
+    }));
+  });
+}

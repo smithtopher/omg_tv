@@ -1,0 +1,235 @@
+// Minimal NNTP client (TLS, AUTHINFO, BODY/STAT) with a connection pool and yEnc decoding.
+// Enough to fetch Usenet articles on demand for streaming.
+import tls from 'node:tls';
+import net from 'node:net';
+import { config } from './config.js';
+
+const CRLF_DOT_CRLF = Buffer.from('\r\n.\r\n');
+
+class Conn {
+  constructor(server) {
+    this.server = server;
+    this.sock = null;
+    this.buf = Buffer.alloc(0);
+    this.waiter = null; // { multiline, resolve, reject }
+    this.dead = false;
+  }
+
+  async open() {
+    const { host, port, ssl } = this.server;
+    await new Promise((resolve, reject) => {
+      const onErr = (e) => reject(e);
+      this.sock = ssl
+        ? tls.connect({ host, port, servername: host }, resolve)
+        : net.connect({ host, port }, resolve);
+      this.sock.once('error', onErr);
+      this.sock.setTimeout(30_000);
+    });
+    this.sock.on('data', (d) => this.onData(d));
+    this.sock.on('error', (e) => this.fail(e));
+    this.sock.on('close', () => this.fail(new Error('connection closed')));
+    this.sock.on('timeout', () => this.fail(new Error('connection timed out')));
+    const greet = await this.read(false);
+    if (!/^20[01]/.test(greet.line)) throw new Error(`NNTP greeting: ${greet.line}`);
+    if (this.server.username) {
+      const u = await this.cmd(`AUTHINFO USER ${this.server.username}`);
+      if (u.line.startsWith('381')) {
+        const p = await this.cmd(`AUTHINFO PASS ${this.server.password}`);
+        if (!p.line.startsWith('281')) throw new Error(`NNTP auth failed: ${p.line}`);
+      } else if (!u.line.startsWith('281')) throw new Error(`NNTP auth failed: ${u.line}`);
+    }
+  }
+
+  fail(e) {
+    if (this.dead) return;
+    this.dead = true;
+    this.sock?.destroy();
+    const w = this.waiter;
+    this.waiter = null;
+    w?.reject(e);
+  }
+
+  onData(d) {
+    this.buf = this.buf.length ? Buffer.concat([this.buf, d]) : d;
+    this.check();
+  }
+
+  check() {
+    const w = this.waiter;
+    if (!w) return;
+    const eol = this.buf.indexOf('\r\n');
+    if (eol < 0) return;
+    const line = this.buf.subarray(0, eol).toString('latin1');
+    const multi = w.multiline && /^2(22|20|21|15)/.test(line); // body/article/head/list carry data
+    if (!multi) {
+      this.buf = this.buf.subarray(eol + 2);
+      this.waiter = null;
+      return w.resolve({ line });
+    }
+    // Data block ends with CRLF.CRLF; an empty body is just ".\r\n" right after the status line.
+    let end;
+    if (this.buf.length >= eol + 5 && this.buf[eol + 2] === 0x2e && this.buf[eol + 3] === 0x0d && this.buf[eol + 4] === 0x0a) {
+      end = eol;
+    } else {
+      end = this.buf.indexOf(CRLF_DOT_CRLF, Math.max(eol, w.scanFrom || eol));
+      if (end < 0) {
+        w.scanFrom = Math.max(eol, this.buf.length - 4);
+        return;
+      }
+    }
+    const data = Buffer.from(this.buf.subarray(eol + 2, end + 2)); // include final CRLF of last line
+    this.buf = this.buf.subarray(end + 5);
+    this.waiter = null;
+    w.resolve({ line, data });
+  }
+
+  read(multiline) {
+    if (this.dead) return Promise.reject(new Error('connection is dead'));
+    return new Promise((resolve, reject) => {
+      this.waiter = { multiline, resolve, reject };
+      this.check();
+    });
+  }
+
+  cmd(text, multiline = false) {
+    this.sock.write(text + '\r\n');
+    return this.read(multiline);
+  }
+}
+
+// ---- pool --------------------------------------------------------------------
+
+const idle = [];
+const queue = [];
+let open = 0;
+
+function maxConns() {
+  return Math.max(1, Math.min(config.nntp.connections, 30));
+}
+
+async function acquire() {
+  while (idle.length) {
+    const c = idle.pop();
+    if (!c.dead) return c;
+    open--;
+  }
+  if (open < maxConns()) {
+    open++;
+    const c = new Conn(config.nntp);
+    try {
+      await c.open();
+      return c;
+    } catch (e) {
+      open--;
+      c.fail(e);
+      throw e;
+    }
+  }
+  return new Promise((resolve, reject) => queue.push({ resolve, reject }));
+}
+
+function release(c) {
+  if (c.dead) {
+    open--;
+    // Someone is waiting and we just lost a slot: let them open a fresh connection.
+    const w = queue.shift();
+    if (w) acquire().then(w.resolve, w.reject);
+    return;
+  }
+  const w = queue.shift();
+  if (w) w.resolve(c);
+  else idle.push(c);
+}
+
+async function withConn(fn) {
+  let lastErr;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const c = await acquire();
+    try {
+      const r = await fn(c);
+      release(c);
+      return r;
+    } catch (e) {
+      lastErr = e;
+      c.fail(e);
+      release(c);
+    }
+  }
+  throw lastErr;
+}
+
+export class MissingArticle extends Error {}
+
+const wrap = (id) => (id.startsWith('<') ? id : `<${id}>`);
+
+/** Fetch and yEnc-decode one article. Resolves to { data, begin, end, total, name }. */
+export async function body(messageId) {
+  const r = await withConn((c) => c.cmd(`BODY ${wrap(messageId)}`, true));
+  if (r.line.startsWith('430') || r.line.startsWith('423')) throw new MissingArticle(`missing article ${messageId}`);
+  if (!r.line.startsWith('222')) throw new Error(`NNTP BODY: ${r.line}`);
+  return yDecode(r.data);
+}
+
+/** Does the article exist? (cheap: no body transferred) */
+export async function stat(messageId) {
+  const r = await withConn((c) => c.cmd(`STAT ${wrap(messageId)}`));
+  return r.line.startsWith('223');
+}
+
+export function closeAll() {
+  for (const c of idle) c.fail(new Error('shutdown'));
+  idle.length = 0;
+}
+
+// ---- yEnc ----------------------------------------------------------------------
+
+const kv = (line) => {
+  const out = {};
+  // name= is always last and may contain spaces
+  const nameAt = line.indexOf(' name=');
+  if (nameAt >= 0) out.name = line.slice(nameAt + 6).trim();
+  const head = nameAt >= 0 ? line.slice(0, nameAt) : line;
+  for (const m of head.matchAll(/(\w+)=(\S+)/g)) out[m[1]] = m[2];
+  return out;
+};
+
+/** Decode a dot-stuffed NNTP body containing a yEnc part. */
+export function yDecode(raw) {
+  const out = Buffer.allocUnsafe(raw.length);
+  let o = 0;
+  let i = 0;
+  const n = raw.length;
+  let ybegin = null;
+  let ypart = null;
+  let inData = false;
+  while (i < n) {
+    // one line per iteration
+    let eol = raw.indexOf(0x0a, i);
+    if (eol < 0) eol = n;
+    let s = i;
+    let e = eol > i && raw[eol - 1] === 0x0d ? eol - 1 : eol;
+    if (raw[s] === 0x2e && raw[s + 1] === 0x2e) s++; // dot-unstuffing
+    if (raw[s] === 0x3d && raw[s + 1] === 0x79) {
+      // =y control line
+      const line = raw.subarray(s, e).toString('latin1');
+      if (line.startsWith('=ybegin')) { ybegin = kv(line); inData = true; }
+      else if (line.startsWith('=ypart')) ypart = kv(line);
+      else if (line.startsWith('=yend')) inData = false;
+    } else if (inData) {
+      for (let j = s; j < e; j++) {
+        let c = raw[j];
+        if (c === 0x3d) {
+          j++;
+          c = raw[j] - 64;
+        }
+        out[o++] = (c - 42) & 0xff;
+      }
+    }
+    i = eol + 1;
+  }
+  if (!ybegin) throw new Error('article is not yEnc');
+  const total = Number(ybegin.size);
+  const begin = ypart ? Number(ypart.begin) - 1 : 0;
+  const end = ypart ? Number(ypart.end) : total;
+  return { data: out.subarray(0, o), begin, end, total, name: ybegin.name || '' };
+}

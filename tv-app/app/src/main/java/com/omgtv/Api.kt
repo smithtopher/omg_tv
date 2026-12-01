@@ -21,9 +21,31 @@ data class Meta(
 
 data class EpisodeMeta(val name: String, val overview: String, val still: String?)
 
+data class WatchProgress(val position: Double, val duration: Double?, val watched: Boolean) {
+    val fraction: Float? get() = duration?.takeIf { it > 0 }?.let { (position / it).toFloat() }
+}
+data class CatalogRow(val title: String, val items: List<Meta>)
+data class SeasonInfo(val number: Int, val name: String, val episodes: Int, val poster: String?)
+data class Details(
+    val meta: Meta, val genres: List<String>, val runtime: Int?, val tagline: String,
+    val seasons: List<SeasonInfo>, val progress: WatchProgress?,
+)
+data class Episode(
+    val season: Int, val episode: Int, val name: String, val overview: String, val still: String?,
+    val airDate: String?, val runtime: Int?, val progress: WatchProgress?,
+)
+
+/** What the player should stream: a title (server picks the release) or one specific release. */
+data class StreamRequest(
+    val type: String, val tmdbId: Int, val season: Int? = null, val episode: Int? = null,
+    val releaseId: String? = null, val label: String = "", val fromStart: Boolean = false,
+)
+data class StreamItem(val id: String, val name: String, val release: String, val position: Double)
+
 data class Release(
     val id: String, val name: String, val title: String, val size: Long, val grabs: Int?, val pubDate: String?,
     val kind: String, val showTitle: String, val season: Int?, val episode: Int?, val quality: String?, val meta: Meta?,
+    val pack: Boolean = false,
 ) {
     /** Releases of the same film/show are grouped under one poster. */
     val groupKey get() = meta?.let { "${it.type}:${it.tmdbId}" } ?: "raw:${showTitle.lowercase()}"
@@ -62,12 +84,12 @@ object Api {
 
     fun abs(path: String) = if (path.startsWith("http")) path else baseUrl + path
 
-    private suspend fun request(method: String, path: String, body: JSONObject? = null): JSONObject = withContext(Dispatchers.IO) {
+    private suspend fun request(method: String, path: String, body: JSONObject? = null, timeoutMs: Int = 60000): JSONObject = withContext(Dispatchers.IO) {
         if (baseUrl.isEmpty()) throw ApiException("No server set")
         val conn = URL(abs(path)).openConnection() as HttpURLConnection
         conn.requestMethod = method
         conn.connectTimeout = 5000
-        conn.readTimeout = 60000
+        conn.readTimeout = timeoutMs
         if (token.isNotEmpty()) conn.setRequestProperty("X-Token", token)
         if (body != null) {
             conn.doOutput = true
@@ -88,7 +110,7 @@ object Api {
 
     private fun JSONObject.optIntOrNull(k: String): Int? = if (isNull(k) || !has(k)) null else optInt(k)
 
-    private fun meta(o: JSONObject?): Meta? = o?.let {
+    private fun meta(o: JSONObject?): Meta? = o?.takeIf { it.has("tmdbId") }?.let {
         Meta(
             it.getInt("tmdbId"), it.optString("type"), it.optString("title"), it.optIntOrNull("year"), it.optString("overview"),
             if (it.isNull("rating")) null else it.optDouble("rating"), it.optStr("poster")?.let(::abs), it.optStr("backdrop")?.let(::abs),
@@ -103,7 +125,72 @@ object Api {
             o.getString("id"), o.getString("name"), o.getString("title"), o.optLong("size"),
             o.optIntOrNull("grabs"), o.optStr("pubDate"), o.optString("kind", "movie"),
             p.optString("title"), p.optIntOrNull("season"), p.optIntOrNull("episode"), p.optStr("quality"), meta(o.optObj("meta")),
+            o.optBoolean("pack"),
         )
+    }
+
+    // ---- catalog (TMDB via the server) ----
+
+    /** Small in-memory cache so going back to a screen is instant (and keeps its scroll position). */
+    private val memo = HashMap<String, Pair<Long, Any>>()
+    @Suppress("UNCHECKED_CAST")
+    fun <T> peek(key: String): T? = memo[key]?.takeIf { System.currentTimeMillis() - it.first < 10 * 60_000 }?.second as T?
+    private suspend fun <T : Any> memoized(key: String, fn: suspend () -> T): T = peek(key) ?: fn().also { memo[key] = System.currentTimeMillis() to it }
+    fun invalidate(prefix: String) { memo.keys.removeAll { it.startsWith(prefix) } }
+
+    private fun progress(o: JSONObject?): WatchProgress? = o?.let {
+        WatchProgress(it.optDouble("position", 0.0), if (it.isNull("duration")) null else it.optDouble("duration"), it.optBoolean("watched"))
+    }
+
+    suspend fun home(): List<CatalogRow> = memoized("home") {
+        request("GET", "/api/catalog/home").getJSONArray("rows").objects().map { r ->
+            CatalogRow(r.getString("title"), r.getJSONArray("items").objects().mapNotNull { meta(it) })
+        }
+    }
+
+    suspend fun catalogList(type: String, which: String): List<Meta> = memoized("list:$type:$which") {
+        request("GET", "/api/catalog/list/$type/$which").getJSONArray("items").objects().mapNotNull { meta(it) }
+    }
+
+    suspend fun catalogSearch(q: String): List<Meta> = memoized("search:${q.lowercase()}") {
+        request("GET", "/api/catalog/search?q=${enc(q)}").getJSONArray("items").objects().mapNotNull { meta(it) }
+    }
+
+    /** Not memoized: carries watch progress. */
+    suspend fun details(type: String, id: Int): Details {
+        val o = request("GET", "/api/catalog/$type/$id")
+        return Details(
+            meta(o)!!, o.optJSONArray("genres")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
+            o.optIntOrNull("runtime"), o.optString("tagline"),
+            o.optJSONArray("seasons")?.objects()?.map { SeasonInfo(it.getInt("number"), it.optString("name"), it.optInt("episodes"), it.optStr("poster")?.let(::abs)) } ?: emptyList(),
+            progress(o.optObj("progress")),
+        )
+    }
+
+    suspend fun season(tvId: Int, n: Int): List<Episode> =
+        request("GET", "/api/catalog/tv/$tvId/season/$n").getJSONArray("episodes").objects().map {
+            Episode(
+                it.getInt("season"), it.getInt("episode"), it.optString("name"), it.optString("overview"),
+                it.optStr("still")?.let(::abs), it.optStr("airDate"), it.optIntOrNull("runtime"), progress(it.optObj("progress")),
+            )
+        }
+
+    suspend fun releases(type: String, id: Int, season: Int? = null, episode: Int? = null): List<Release> {
+        val ep = if (season != null && episode != null) "&season=$season&episode=$episode" else ""
+        return request("GET", "/api/catalog/$type/$id/releases?${DeviceCaps.query()}$ep").getJSONArray("items").objects().map(::release)
+    }
+
+    private fun streamBody(r: StreamRequest) = JSONObject().put("type", r.type).put("tmdbId", r.tmdbId).apply {
+        r.season?.let { put("season", it) }
+        r.episode?.let { put("episode", it) }
+        r.releaseId?.let { put("releaseId", it) }
+    }
+
+    /** Ask the server to open a release for streaming (it tries the next one if a release can't stream). */
+    suspend fun openStream(r: StreamRequest): StreamItem {
+        val j = if (r.releaseId != null) request("POST", "/api/stream", streamBody(r), timeoutMs = 120_000)
+                else request("POST", "/api/stream/auto?${DeviceCaps.query()}", streamBody(r), timeoutMs = 180_000)
+        return StreamItem(j.getString("id"), j.optString("name"), j.optString("release"), j.optDouble("position", 0.0))
     }
 
     suspend fun status() = request("GET", "/api/status")

@@ -59,7 +59,7 @@ function normalise(item) {
   return pub;
 }
 
-async function call(params) {
+async function call(params, { enrichMeta = true } = {}) {
   if (!config.omg.apiKey) throw Object.assign(new Error('OMG_API_KEY is not set in server/.env'), { status: 500 });
   const url = new URL(config.omg.apiUrl);
   url.searchParams.set('apikey', config.omg.apiKey);
@@ -78,7 +78,12 @@ async function call(params) {
   const channel = doc.rss?.channel;
   if (!channel) throw Object.assign(new Error(`Unexpected indexer response: ${text.slice(0, 200)}`), { status: 502 });
   const items = channel.item ? (Array.isArray(channel.item) ? channel.item : [channel.item]) : [];
-  return enrich(items.map(normalise));
+  const rels = items.map(normalise);
+  if (!enrichMeta) {
+    for (const r of rels) r.kind = kindOf(r);
+    return rels;
+  }
+  return enrich(rels);
 }
 
 function kindOf(r) {
@@ -105,6 +110,24 @@ export async function search({ q, cat = 'all', offset = 0, limit = 100 }) {
 
 export async function latest({ cat = 'all', offset = 0, limit = 100 }) {
   return search({ q: '', cat, offset, limit });
+}
+
+/** Movie releases by IMDb id (falls back to a title search). No TMDB enrichment: the caller knows the title. */
+export async function movieSearch({ imdbid, q, limit = 100 }) {
+  const id = imdbid ? String(imdbid).replace(/^tt/, '') : '';
+  let r = id ? await call({ t: 'movie', imdbid: id, cat: CATEGORIES.movies, limit }, { enrichMeta: false }) : [];
+  if (!r.length && q) r = await call({ t: 'search', q, cat: CATEGORIES.movies, limit }, { enrichMeta: false });
+  return r;
+}
+
+/** TV releases by TVDB id + season (+ episode). Falls back to "Show S01E02" text search. */
+export async function tvSearch({ tvdbid, q, season, ep, limit = 100 }) {
+  let r = tvdbid ? await call({ t: 'tvsearch', tvdbid, season, ep, cat: CATEGORIES.tv, limit }, { enrichMeta: false }) : [];
+  if (!r.length && q) {
+    const tag = ep != null ? `S${String(season).padStart(2, '0')}E${String(ep).padStart(2, '0')}` : `S${String(season).padStart(2, '0')}`;
+    r = await call({ t: 'search', q: `${q} ${tag}`, cat: CATEGORIES.tv, limit }, { enrichMeta: false });
+  }
+  return r;
 }
 
 export async function caps() {

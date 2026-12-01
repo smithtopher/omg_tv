@@ -102,9 +102,11 @@ export function get(id) {
   return byId.get(id);
 }
 
-export async function probe(file) {
-  const st = await fs.promises.stat(file);
-  const key = file;
+export async function probe(file, size) {
+  // Streams are probed over our own HTTP endpoint; key them by URL (minus token) + size.
+  const remote = /^https?:/.test(file);
+  const st = remote ? { mtimeMs: 0, size } : await fs.promises.stat(file);
+  const key = remote ? file.replace(/\?.*$/, '') : file;
   const cached = probeCache.get(key);
   if (cached && cached.mtime === st.mtimeMs && cached.size === st.size) return cached;
 

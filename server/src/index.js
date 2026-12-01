@@ -8,7 +8,10 @@ import * as nzb from './newznab.js';
 import * as sab from './sab.js';
 import * as library from './library.js';
 import * as hls from './transcode.js';
+import * as tmdb from './tmdb.js';
 import { IMG } from './tmdb.js';
+import * as streams from './streams.js';
+import * as releases from './releases.js';
 
 const DISCOVERY_PORT = 32515;
 const MIME = {
@@ -37,6 +40,47 @@ async function readJson(req) {
   let s = '';
   for await (const chunk of req) s += chunk;
   return s ? JSON.parse(s) : {};
+}
+
+/** Serve a virtual (Usenet-backed) file with byte ranges, reading only what's asked for. */
+async function serveSource(req, res, src, type) {
+  const size = src.size;
+  const headers = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-cache' };
+  let start = 0;
+  let end = size - 1;
+  const range = req.headers.range?.match(/bytes=(\d*)-(\d*)/);
+  if (range) {
+    start = range[1] ? Number(range[1]) : size - Number(range[2]);
+    end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+    if (start >= size || start < 0) {
+      res.writeHead(416, { 'Content-Range': `bytes */${size}` });
+      return res.end();
+    }
+    res.writeHead(206, { ...headers, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': end - start + 1 });
+  } else {
+    res.writeHead(200, { ...headers, 'Content-Length': size });
+  }
+  if (req.method === 'HEAD') return res.end();
+  let closed = false;
+  res.on('close', () => (closed = true));
+  const it = src.read(start, end + 1);
+  try {
+    for await (const chunk of it) {
+      if (closed) break;
+      if (!res.write(chunk)) {
+        await new Promise((r) => {
+          const done = () => { res.off('drain', done); res.off('close', done); r(); };
+          res.on('drain', done).on('close', done);
+        });
+      }
+    }
+  } catch (e) {
+    console.error(`[stream] read ${start}-${end}: ${e.message}`);
+    return res.destroy();
+  } finally {
+    it.return?.();
+  }
+  res.end();
 }
 
 function serveFile(req, res, file, { cache = false } = {}) {
@@ -124,16 +168,16 @@ route('POST', '/api/downloads/resume', async () => sab.pauseResume(false));
 route('GET', '/api/library', async () => ({ items: await library.scan() }));
 
 function mediaOr404(id) {
-  const item = library.get(id);
+  const item = streams.get(id) || library.get(id);
   if (!item) throw Object.assign(new Error('Unknown media id (rescan library)'), { status: 404 });
   return item;
 }
 
 route('GET', '/api/media/(\\w+)', async ({ m, q }) => {
   const item = mediaOr404(m[1]);
-  const info = await library.probe(item.path);
+  const info = await library.probe(item.path, item.size);
   const decision = library.decide(info, parseCaps(q));
-  const { path: _p, ...pub } = item;
+  const { path: _p, stream: _s, ...pub } = item;
   return { ...pub, info, decision: { mode: decision.mode, reasons: decision.reasons } };
 });
 
@@ -141,12 +185,13 @@ route('GET', '/api/media/(\\w+)', async ({ m, q }) => {
 route('POST', '/api/media/(\\w+)/play', async ({ m, q, body }) => {
   const item = mediaOr404(m[1]);
   const caps = parseCaps(q);
-  const info = await library.probe(item.path);
+  const info = await library.probe(item.path, item.size);
   const decision = library.decide(info, caps);
   const startAt = Number(body.start || 0);
   const forceHls = body.forceHls === true;
   if (decision.mode === 'direct' && !forceHls) {
-    return { mode: 'direct', url: `/media/${item.id}/file${path.extname(item.path)}`, start: startAt, duration: info.duration };
+    const ext = item.stream ? `.${item.container}` : path.extname(item.path);
+    return { mode: 'direct', url: `/media/${item.id}/file${ext}`, start: startAt, duration: info.duration };
   }
   const d = decision.mode === 'direct'
     ? { copyVideo: true, copyAudio: true, audioStream: info.audio.find((a) => a.default) || info.audio[0] }
@@ -168,6 +213,71 @@ route('POST', '/api/media/(\\w+)/progress', async ({ m, body }) => {
   return { ok: true, watched };
 });
 
+// ---- catalog (TMDB) + streaming from Usenet --------------------------------
+
+const withProgress = (type, tmdbId, extra = {}) => ({ ...extra, progress: streams.progressFor({ type, tmdbId, ...extra }) });
+
+route('GET', '/api/catalog/home', async () => {
+  const rows = [
+    ['Trending movies', 'movie', 'trending'],
+    ['Trending TV', 'tv', 'trending'],
+    ['Popular movies', 'movie', 'popular'],
+    ['Popular TV', 'tv', 'popular'],
+    ['In cinemas', 'movie', 'now_playing'],
+    ['Top rated films', 'movie', 'top_rated'],
+    ['Top rated TV', 'tv', 'top_rated'],
+  ];
+  const lists = await Promise.all(rows.map(([, t, w]) => tmdb.list(t, w).catch(() => [])));
+  return { rows: rows.map(([title, type, which], i) => ({ title, type, which, items: lists[i] })).filter((r) => r.items.length) };
+});
+
+route('GET', '/api/catalog/list/(movie|tv)/(\\w+)', async ({ m, q }) => ({ items: await tmdb.list(m[1], m[2], Number(q.get('page') || 1)) }));
+
+route('GET', '/api/catalog/search', async ({ q }) => ({ items: await tmdb.searchCatalog(q.get('q') || '') }));
+
+route('GET', '/api/catalog/movie/(\\d+)', async ({ m }) => {
+  const d = await tmdb.details('movie', Number(m[1]));
+  return { ...d, ...withProgress('movie', d.tmdbId) };
+});
+
+route('GET', '/api/catalog/tv/(\\d+)', async ({ m }) => tmdb.details('tv', Number(m[1])));
+
+route('GET', '/api/catalog/tv/(\\d+)/season/(\\d+)', async ({ m }) => {
+  const tmdbId = Number(m[1]);
+  const eps = await tmdb.season(tmdbId, Number(m[2]));
+  return { episodes: eps.map((e) => ({ ...e, ...withProgress('tv', tmdbId, { season: e.season, episode: e.episode }) })) };
+});
+
+// Release choices for a title (for the "pick a release" list on the TV).
+route('GET', '/api/catalog/(movie|tv)/(\\d+)/releases', async ({ m, q }) => {
+  const d = await tmdb.details(m[1], Number(m[2]));
+  const caps = parseCaps(q);
+  const items = m[1] === 'tv'
+    ? await releases.forEpisode(d, Number(q.get('season')), Number(q.get('episode')), caps)
+    : await releases.forMovie(d, caps);
+  return { items };
+});
+
+function titleFrom(body) {
+  const t = { type: body.type === 'tv' ? 'tv' : 'movie', tmdbId: Number(body.tmdbId) };
+  if (!t.tmdbId) throw Object.assign(new Error('tmdbId required'), { status: 400 });
+  if (t.type === 'tv') {
+    t.season = Number(body.season);
+    t.episode = Number(body.episode);
+    if (!t.season && t.season !== 0) throw Object.assign(new Error('season/episode required'), { status: 400 });
+  }
+  return t;
+}
+
+// Press play: pick the best release that can be streamed, open it, return a media item to play.
+route('POST', '/api/stream/auto', async ({ q, body }) => {
+  const { item, tried } = await streams.auto(titleFrom(body), parseCaps(q));
+  return { ...streams.publicItem(item), tried };
+});
+
+// Stream one specific release.
+route('POST', '/api/stream', async ({ body }) => streams.publicItem(await streams.prepare(String(body.releaseId), titleFrom(body))));
+
 // ---- server -------------------------------------------------------------
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
@@ -182,6 +292,8 @@ const server = http.createServer(async (req, res) => {
   let m;
   if ((m = p.match(/^\/img\/(w\d+|original)\/([\w-]+\.(?:jpg|png))$/))) return serveImage(req, res, m[1], m[2]);
   if ((m = p.match(/^\/media\/(\w+)\/file(\.\w+)?$/))) {
+    const s = streams.get(m[1]);
+    if (s) return serveSource(req, res, s.stream, MIME[`.${s.container}`] || 'application/octet-stream');
     const item = library.get(m[1]);
     return item ? serveFile(req, res, item.path) : send(res, 404, { error: 'not found' });
   }
@@ -199,7 +311,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, await r.fn({ m: match, q: url.searchParams, body, req }));
     } catch (e) {
       console.error(`${req.method} ${p}:`, e.message);
-      return send(res, e.status || 500, { error: e.message });
+      return send(res, e.status || 500, { error: e.message, ...(e.tried ? { tried: e.tried } : {}) });
     }
   }
 

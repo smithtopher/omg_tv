@@ -1,0 +1,380 @@
+@file:OptIn(ExperimentalTvMaterial3Api::class)
+
+package com.omgtv
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.tv.material3.Button
+import androidx.tv.material3.ExperimentalTvMaterial3Api
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.OutlinedButton
+import androidx.tv.material3.Text
+import coil.compose.AsyncImage
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+
+/**
+ * Navigation state that outlives individual screens, so going Back from a title lands on the same
+ * poster with the same scroll position.
+ */
+class Nav {
+    var detail by mutableStateOf<Meta?>(null)
+    var returnKey: String? = null
+    val focus = HashMap<String, FocusRequester>()
+    val lists = HashMap<String, LazyListState>()
+    val grids = HashMap<String, LazyGridState>()
+    val choice = HashMap<String, String>()
+    var query by mutableStateOf("")
+
+    fun requester(key: String) = focus.getOrPut(key) { FocusRequester() }
+    fun list(key: String) = lists.getOrPut(key) { LazyListState() }
+    fun grid(key: String) = grids.getOrPut(key) { LazyGridState() }
+    fun open(key: String, m: Meta) { returnKey = key; detail = m }
+}
+
+val LocalNav = staticCompositionLocalOf<Nav> { error("no nav") }
+val LocalPlay = staticCompositionLocalOf<(StreamRequest) -> Unit> { error("no player") }
+
+/** Like rememberLoad, but starts from Api's cache so returning to a screen doesn't flash "Loading". */
+@Composable
+fun <T> rememberCached(key: String, block: suspend () -> T): Triple<T?, String?, Boolean> {
+    var data by remember(key) { mutableStateOf(Api.peek<T>(key)) }
+    var error by remember(key) { mutableStateOf<String?>(null) }
+    var loading by remember(key) { mutableStateOf(data == null) }
+    LaunchedEffect(key) {
+        if (data != null) return@LaunchedEffect
+        loading = true
+        try { data = block(); error = null } catch (e: Exception) { error = e.message ?: e.toString() }
+        loading = false
+    }
+    return Triple(data, error, loading)
+}
+
+/** Load data for [key]. With keepStale, the previous key's data stays on screen while reloading (no flash). */
+@Composable
+fun <T> rememberLoadKeyed(key: String, keepStale: Boolean = true, block: suspend () -> T): Triple<T?, String?, Boolean> {
+    var data by remember(if (keepStale) Unit else key) { mutableStateOf<T?>(null) }
+    var error by remember(key) { mutableStateOf<String?>(null) }
+    var loading by remember(key) { mutableStateOf(true) }
+    LaunchedEffect(key) {
+        loading = true
+        try { data = block(); error = null } catch (e: Exception) { error = e.message ?: e.toString() }
+        loading = false
+    }
+    return Triple(data, error, loading)
+}
+
+@Composable
+private fun RestoreFocus() {
+    val nav = LocalNav.current
+    LaunchedEffect(Unit) {
+        val k = nav.returnKey ?: return@LaunchedEffect
+        delay(80)
+        runCatching { nav.focus[k]?.requestFocus() }
+    }
+}
+
+private fun Meta.subtitle() = listOfNotNull(year?.toString(), rating?.takeIf { it > 0 }?.let { "★ $it" }).joinToString("  ·  ")
+
+@Composable
+private fun CatalogPoster(m: Meta, key: String) {
+    val nav = LocalNav.current
+    PosterTile(m.title, m.subtitle(), m.poster, m.backdrop, focusRequester = nav.requester(key)) { nav.open(key, m) }
+}
+
+// ---------- Home ----------
+
+@Composable
+fun HomeScreen() {
+    val nav = LocalNav.current
+    val (rows, error, loading) = rememberCached("home") { Api.home() }
+    when {
+        rows == null && loading -> Message("Loading…")
+        rows == null -> Message("Can't load: $error")
+        rows.isEmpty() -> Message("Nothing to show. Is TMDB_API_KEY set on the server?")
+        else -> {
+            LazyColumn(state = nav.list("home"), verticalArrangement = Arrangement.spacedBy(20.dp), contentPadding = PaddingValues(bottom = 48.dp)) {
+                items(rows, key = { it.title }) { row ->
+                    Column {
+                        RowTitle(row.title)
+                        LazyRow(
+                            state = nav.list("home:${row.title}"),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            items(row.items, key = { "${it.type}:${it.tmdbId}" }) { m -> CatalogPoster(m, "home:${row.title}:${m.type}:${m.tmdbId}") }
+                        }
+                    }
+                }
+            }
+            RestoreFocus()
+        }
+    }
+}
+
+// ---------- Movies / TV grids ----------
+
+private val MOVIE_LISTS = listOf("trending" to "Trending", "popular" to "Popular", "top_rated" to "Top rated", "now_playing" to "In cinemas")
+private val TV_LISTS = listOf("trending" to "Trending", "popular" to "Popular", "top_rated" to "Top rated", "on_the_air" to "On the air")
+
+@Composable
+fun CatalogScreen(type: String) {
+    val nav = LocalNav.current
+    var which by remember { mutableStateOf(nav.choice[type] ?: "trending") }
+    val (items, error, loading) = rememberCached("list:$type:$which") { Api.catalogList(type, which) }
+    val options = if (type == "movie") MOVIE_LISTS else TV_LISTS
+    PosterGridOf(items, "grid:$type:$which", header = {
+        Column {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                options.forEach { (k, label) ->
+                    val pick = { which = k; nav.choice[type] = k }
+                    if (which == k) Button(onClick = pick) { Text(label) } else OutlinedButton(onClick = pick) { Text(label) }
+                }
+            }
+            when {
+                items == null && loading -> Text("Loading…", color = Muted, modifier = Modifier.padding(top = 16.dp))
+                items == null && error != null -> Text("Can't load: $error", modifier = Modifier.padding(top = 16.dp))
+            }
+        }
+    })
+}
+
+@Composable
+private fun PosterGridOf(items: List<Meta>?, key: String, header: @Composable () -> Unit) {
+    val nav = LocalNav.current
+    LazyVerticalGrid(
+        columns = GridCells.Adaptive(150.dp), state = nav.grid(key),
+        horizontalArrangement = Arrangement.spacedBy(20.dp), verticalArrangement = Arrangement.spacedBy(20.dp),
+        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 48.dp),
+    ) {
+        item(span = { GridItemSpan(maxLineSpan) }) { header() }
+        items(items ?: emptyList(), key = { "${it.type}:${it.tmdbId}" }) { m -> CatalogPoster(m, "$key:${m.type}:${m.tmdbId}") }
+    }
+    if (items != null) RestoreFocus()
+}
+
+// ---------- Search ----------
+
+@Composable
+fun CatalogSearchScreen() {
+    val nav = LocalNav.current
+    var submitted by remember { mutableStateOf(nav.query) }
+    val (items, error, loading) = rememberCached("search:${submitted.lowercase()}") {
+        if (submitted.isBlank()) emptyList() else Api.catalogSearch(submitted)
+    }
+    PosterGridOf(items, "search:$submitted", header = {
+        Column {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                TvTextField(nav.query, { nav.query = it }, "Search films and TV…", Modifier.width(560.dp), onDone = { submitted = nav.query.trim() })
+                Button(onClick = { submitted = nav.query.trim() }) { Text("Search") }
+            }
+            val status = when {
+                submitted.isBlank() -> null
+                loading -> "Searching…"
+                error != null -> error
+                items.isNullOrEmpty() -> "No results"
+                else -> null
+            }
+            status?.let { Text(it, modifier = Modifier.padding(top = 12.dp)) }
+        }
+    })
+}
+
+// ---------- Details ----------
+
+@Composable
+fun DetailsScreen(m: Meta, resumeTick: Int) {
+    SetBackdrop(m.backdrop)
+    if (m.type == "tv") ShowDetails(m, resumeTick) else MovieDetails(m, resumeTick)
+}
+
+@Composable
+private fun Poster(m: Meta, w: Int = 220) {
+    Box(Modifier.width(w.dp).height((w * 1.5).dp).background(fallbackBrush(m.title), RoundedCornerShape(12.dp))) {
+        m.poster?.let { AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
+    }
+}
+
+@Composable
+private fun Facts(m: Meta, d: Details?) {
+    val facts = listOfNotNull(
+        m.year?.toString(),
+        d?.runtime?.let { if (it >= 60) "${it / 60}h ${it % 60}m" else "${it}m" },
+        m.rating?.takeIf { it > 0 }?.let { "★ $it" },
+        d?.genres?.take(3)?.joinToString(", ")?.ifEmpty { null },
+    )
+    Text(m.title, style = MaterialTheme.typography.displaySmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+    if (facts.isNotEmpty()) Text(facts.joinToString("  ·  "), color = Muted, modifier = Modifier.padding(top = 4.dp))
+    if (!d?.tagline.isNullOrBlank()) Text(d!!.tagline, color = Accent, modifier = Modifier.padding(top = 8.dp))
+    if (m.overview.isNotBlank()) {
+        Text(m.overview, maxLines = 4, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 10.dp))
+    }
+}
+
+@Composable
+private fun MovieDetails(m: Meta, resumeTick: Int) {
+    val play = LocalPlay.current
+    val (d, _, _) = rememberLoadKeyed("movie:${m.tmdbId}:$resumeTick") { Api.details("movie", m.tmdbId) }
+    var showReleases by remember { mutableStateOf(false) }
+    val playFocus = remember { FocusRequester() }
+    BackHandler(enabled = showReleases) { showReleases = false; runCatching { playFocus.requestFocus() } }
+    LaunchedEffect(m.tmdbId) { delay(60); runCatching { playFocus.requestFocus() } }
+    val req = StreamRequest("movie", m.tmdbId, label = m.title)
+    val p = d?.progress?.takeIf { !it.watched && it.position > 30 }
+
+    Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+        Poster(m)
+        Column(Modifier.width(820.dp)) {
+            Facts(m, d)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 20.dp)) {
+                Button(onClick = { play(req) }, modifier = Modifier.focusRequester(playFocus)) {
+                    Text(if (p != null) "▶  Resume from ${formatTime(p.position)}" else "▶  Play")
+                }
+                if (p != null) OutlinedButton(onClick = { play(req.copy(fromStart = true)) }) { Text("Play from start") }
+                OutlinedButton(onClick = { showReleases = !showReleases }) { Text(if (showReleases) "Hide releases" else "Choose release") }
+            }
+            if (d?.progress?.watched == true) Text("✓ Watched", color = Accent, modifier = Modifier.padding(top = 8.dp))
+            if (showReleases) ReleasesFor(req, Modifier.padding(top = 16.dp))
+        }
+    }
+}
+
+@Composable
+private fun ShowDetails(m: Meta, resumeTick: Int) {
+    val nav = LocalNav.current
+    val play = LocalPlay.current
+    val (d, error, _) = rememberLoadKeyed("tv:${m.tmdbId}") { Api.details("tv", m.tmdbId) }
+    var season by remember { mutableStateOf(nav.choice["season:${m.tmdbId}"]?.toInt()) }
+    val seasons = d?.seasons ?: emptyList()
+    val current = season ?: seasons.firstOrNull()?.number
+    val (eps, epError, _) = rememberLoadKeyed("season:${m.tmdbId}:$current:$resumeTick") {
+        if (current == null) emptyList() else Api.season(m.tmdbId, current)
+    }
+    var focused by remember { mutableStateOf<Episode?>(null) }
+    var picking by remember { mutableStateOf<Episode?>(null) }
+    BackHandler(enabled = picking != null) { picking = null }
+    val firstEp = remember { FocusRequester() }
+    var focusedOnce by remember { mutableStateOf(false) }
+    LaunchedEffect(eps) {
+        if (!eps.isNullOrEmpty() && !focusedOnce) { delay(60); runCatching { firstEp.requestFocus() }; focusedOnce = true }
+    }
+    // First unwatched episode (or the one in progress) gets initial focus, like "next up".
+    val nextUp = eps?.firstOrNull { it.progress?.let { p -> !p.watched && p.position > 30 } == true }
+        ?: eps?.firstOrNull { it.progress?.watched != true } ?: eps?.firstOrNull()
+
+    LazyColumn(verticalArrangement = Arrangement.spacedBy(18.dp), contentPadding = PaddingValues(bottom = 48.dp)) {
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
+                Poster(m, 150)
+                Column(Modifier.width(900.dp)) { Facts(m, d) }
+            }
+        }
+        if (d == null && error != null) item { Text("Can't load: $error") }
+        if (seasons.size > 1) item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)) {
+                items(seasons, key = { it.number }) { s ->
+                    val pick = { season = s.number; nav.choice["season:${m.tmdbId}"] = s.number.toString(); picking = null; focusedOnce = true }
+                    if (s.number == current) Button(onClick = pick) { Text(s.name) } else OutlinedButton(onClick = pick) { Text(s.name) }
+                }
+            }
+        }
+        item {
+            when {
+                eps == null && epError != null -> Text("Can't load episodes: $epError")
+                eps == null -> Text("Loading episodes…", color = Muted)
+                else -> LazyRow(horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+                    items(eps, key = { "${it.season}:${it.episode}" }) { e ->
+                        val req = StreamRequest("tv", m.tmdbId, e.season, e.episode, label = "${m.title} · S${e.season}E${e.episode} · ${e.name}")
+                        val sub = listOfNotNull(
+                            e.progress?.takeIf { !it.watched && it.position > 30 }?.let { "Resume ${formatTime(it.position)}" },
+                            e.runtime?.let { "${it}m" }, e.airDate,
+                        ).joinToString("  ·  ")
+                        WideTile(
+                            "${e.episode}. ${e.name}", sub, e.still ?: m.backdrop, m.backdrop,
+                            e.progress?.takeIf { !it.watched }?.fraction, e.progress?.watched == true,
+                            focusRequester = if (e == nextUp) firstEp else null,
+                            onFocus = { focused = e },
+                            onLongClick = { picking = e },
+                        ) { play(req) }
+                    }
+                }
+            }
+        }
+        focused?.let { e ->
+            item {
+                Column(Modifier.width(900.dp)) {
+                    Text("S${e.season} · E${e.episode}  ${e.name}", style = MaterialTheme.typography.titleMedium)
+                    if (e.overview.isNotBlank()) Text(e.overview, maxLines = 3, overflow = TextOverflow.Ellipsis, color = Color(0xFFCCCCCC), modifier = Modifier.padding(top = 4.dp))
+                    Text("OK to play  ·  hold OK to choose a release or download", color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 6.dp))
+                }
+            }
+        }
+        picking?.let { e ->
+            item {
+                Column(Modifier.width(1000.dp)) {
+                    Text("Releases for S${e.season}E${e.episode} · ${e.name}", style = MaterialTheme.typography.titleMedium)
+                    ReleasesFor(StreamRequest("tv", m.tmdbId, e.season, e.episode, label = "${m.title} · S${e.season}E${e.episode} · ${e.name}"), Modifier.padding(top = 8.dp), autoFocus = true)
+                }
+            }
+        }
+    }
+}
+
+/** Release list for a title: OK streams that release, hold OK sends it to SABnzbd. */
+@Composable
+private fun ReleasesFor(req: StreamRequest, modifier: Modifier = Modifier, autoFocus: Boolean = false) {
+    val play = LocalPlay.current
+    val (rels, error, loading) = rememberLoadKeyed("rel:${req.type}:${req.tmdbId}:${req.season}:${req.episode}", keepStale = false) {
+        Api.releases(req.type, req.tmdbId, req.season, req.episode)
+    }
+    val first = remember { FocusRequester() }
+    LaunchedEffect(rels) { if (autoFocus && !rels.isNullOrEmpty()) { delay(60); runCatching { first.requestFocus() } } }
+    Column(modifier) {
+        when {
+            rels == null && loading -> Text("Searching the indexer…", color = Muted)
+            rels == null -> Text("Search failed: $error")
+            rels.isEmpty() -> Text("No releases found on the indexer.")
+            else -> {
+                Text("OK = stream this release  ·  hold OK = download to the Mac", color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 6.dp))
+                Box(Modifier.height(360.dp)) {
+                    ReleaseList(rels, first, onPlay = { r -> play(req.copy(releaseId = r.id, label = req.label)) })
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,104 @@
+// Titles being streamed straight from Usenet. Each one looks like a library item to the rest of the
+// server (it has an id and a `path`), except its path is our own HTTP endpoint, which reads the
+// bytes from NNTP on demand. ffprobe/ffmpeg read it like any other URL; the TV reads it directly.
+import crypto from 'node:crypto';
+import { config } from './config.js';
+import * as nzb from './newznab.js';
+import * as ns from './nzbstream.js';
+import * as tmdb from './tmdb.js';
+import * as releases from './releases.js';
+import { progress } from './library.js';
+
+const items = new Map(); // id -> item
+const nzbCache = new Map(); // release id -> xml
+
+export const titleKey = ({ type, tmdbId, season, episode }) =>
+  type === 'tv' ? `tv:${tmdbId}:${season}:${episode}` : `movie:${tmdbId}`;
+
+/** Stable id per title/episode, so resume points survive switching releases or restarting. */
+export const idFor = (t) => 'c' + crypto.createHash('sha1').update(titleKey(t)).digest('hex').slice(0, 15);
+
+export function get(id) {
+  return items.get(id);
+}
+
+export function progressFor(t) {
+  const p = progress.get(idFor(t));
+  return p ? { position: p.position || 0, duration: p.duration || null, watched: !!p.watched } : null;
+}
+
+async function fetchNzb(rel) {
+  if (nzbCache.has(rel.id)) return nzbCache.get(rel.id);
+  const res = await fetch(rel.link, { headers: { 'User-Agent': 'omg-tv/0.1' } });
+  const xml = await res.text();
+  if (!res.ok || !xml.includes('<nzb')) throw new Error(`couldn't download NZB (HTTP ${res.status})`);
+  nzbCache.set(rel.id, xml);
+  if (nzbCache.size > 50) nzbCache.delete(nzbCache.keys().next().value);
+  return xml;
+}
+
+function internalUrl(id, container) {
+  const tok = config.accessToken ? `?token=${encodeURIComponent(config.accessToken)}` : '';
+  return `http://127.0.0.1:${config.port}/media/${id}/file.${container}${tok}`;
+}
+
+/** Open one specific release for streaming. `title` = { type, tmdbId, season?, episode? }. */
+export async function prepare(releaseId, title) {
+  const rel = nzb.getRelease(releaseId);
+  if (!rel) throw Object.assign(new Error('Unknown release; open the title again'), { status: 404 });
+  const t0 = Date.now();
+  const xml = await fetchNzb(rel);
+  const opened = await ns.open(xml, { season: title.season, episode: title.episode });
+  const id = idFor(title);
+  const meta = await tmdb.details(title.type, title.tmdbId).catch(() => null);
+  const ep = title.type === 'tv' ? await tmdb.episode(title.tmdbId, title.season, title.episode).catch(() => null) : null;
+  const name = title.type === 'tv'
+    ? `${meta?.title || rel.parsed.title} · S${String(title.season).padStart(2, '0')}E${String(title.episode).padStart(2, '0')}${ep?.name ? ` · ${ep.name}` : ''}`
+    : `${meta?.title || rel.parsed.title}${meta?.year ? ` (${meta.year})` : ''}`;
+  const p = progress.get(id);
+  const item = {
+    id,
+    stream: opened.source,
+    path: internalUrl(id, opened.container),
+    file: opened.name,
+    release: rel.title,
+    releaseId: rel.id,
+    name,
+    size: opened.size,
+    kind: title.type === 'tv' ? 'tv' : 'movie',
+    parsed: rel.parsed,
+    container: opened.container,
+    meta,
+    episodeMeta: ep,
+    position: p?.position || 0,
+    duration: p?.duration || null,
+    watched: !!p?.watched,
+  };
+  items.set(id, item);
+  console.log(`[stream ${id}] ${rel.title} → ${opened.kind}${opened.encrypted ? '+aes' : ''}/${opened.container} ${(opened.size / 1e9).toFixed(2)} GB, ${opened.files} files, ready in ${Date.now() - t0} ms`);
+  return item;
+}
+
+/** Find releases for a title and open the best one that can actually be streamed. */
+export async function auto(title, caps, { maxTries = 6 } = {}) {
+  const d = await tmdb.details(title.type, title.tmdbId);
+  const list = title.type === 'tv'
+    ? await releases.forEpisode(d, title.season, title.episode, caps)
+    : await releases.forMovie(d, caps);
+  if (!list.length) throw Object.assign(new Error('No releases found on the indexer'), { status: 404 });
+  const tried = [];
+  for (const r of list.slice(0, maxTries)) {
+    try {
+      const item = await prepare(r.id, title);
+      return { item, tried };
+    } catch (e) {
+      console.warn(`[stream] skip ${r.title}: ${e.message}`);
+      tried.push({ title: r.title, reason: e.message });
+    }
+  }
+  const err = Object.assign(new Error(`None of the top ${tried.length} releases can be streamed (${tried[0]?.reason || 'unknown'}). Try downloading instead.`), { status: 422 });
+  err.tried = tried;
+  throw err;
+}
+
+export const publicItem = ({ stream: _s, path: _p, ...pub }) => pub;

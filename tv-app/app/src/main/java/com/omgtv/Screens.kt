@@ -77,7 +77,7 @@ val Media.groupKey get() = meta?.let { "${it.type}:${it.tmdbId}" } ?: "raw:${sho
 val Media.displayTitle get() = meta?.title ?: showTitle
 val Media.episodeLabel get() = if (season != null && episode != null) "S${season}·E$episode" else ""
 
-private val Muted = Color(0xFFAAAAAA)
+val Muted = Color(0xFFAAAAAA)
 
 @Composable
 fun SetBackdrop(url: String?) {
@@ -94,7 +94,7 @@ fun Message(text: String) {
     }
 }
 
-private fun fallbackBrush(seed: String): Brush {
+fun fallbackBrush(seed: String): Brush {
     val hue = ((seed.hashCode() and 0x7fffffff) % 360).toFloat()
     return Brush.linearGradient(listOf(Color.hsv(hue, 0.55f, 0.45f), Color.hsv((hue + 40) % 360, 0.65f, 0.18f)))
 }
@@ -140,15 +140,18 @@ fun PosterTile(
 @Composable
 fun WideTile(
     title: String, subtitle: String, image: String?, backdrop: String?, progress: Float?, watched: Boolean,
-    focusRequester: FocusRequester? = null, onClick: () -> Unit,
+    focusRequester: FocusRequester? = null, onFocus: (() -> Unit)? = null, onLongClick: (() -> Unit)? = null, onClick: () -> Unit,
 ) {
     val bg = LocalBackdrop.current
     Column(Modifier.width(260.dp)) {
         Card(
             onClick = onClick,
+            onLongClick = onLongClick,
             modifier = Modifier.width(260.dp).height(146.dp)
                 .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
-                .onFocusChanged { if (it.isFocused && backdrop != null) bg.value = backdrop },
+                .onFocusChanged {
+                    if (it.isFocused) { if (backdrop != null) bg.value = backdrop; onFocus?.invoke() }
+                },
         ) {
             Box(Modifier.fillMaxSize().background(fallbackBrush(title))) {
                 if (image != null) AsyncImage(model = image, contentDescription = title, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
@@ -169,7 +172,7 @@ private fun WatchedBadge(modifier: Modifier) {
 }
 
 @Composable
-private fun RowTitle(text: String) =
+fun RowTitle(text: String) =
     Text(text, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(bottom = 10.dp))
 
 private fun Media.progressFraction() = duration?.takeIf { it > 0 }?.let { (position / it).toFloat() }
@@ -296,99 +299,26 @@ fun TitleHeader(fallbackTitle: String, meta: Meta?) {
     }
 }
 
-// ---------- Indexer: poster grid -> title details -> releases ----------
-
-private data class TitleGroup(val key: String, val releases: List<Release>) {
-    val first get() = releases.first()
-    val title get() = first.meta?.title ?: first.showTitle
-}
-
-private fun groupReleases(rs: List<Release>) = rs.groupBy { it.groupKey }.map { (k, v) -> TitleGroup(k, v) }
-
-/** Grid of posters; picking one opens its details and the list of downloadable releases. */
-@Composable
-fun ReleaseBrowser(releases: List<Release>, header: @Composable () -> Unit = {}) {
-    val groups = remember(releases) { groupReleases(releases) }
-    var open by remember { mutableStateOf<String?>(null) }
-    val gridState = rememberLazyGridState()
-    val tileFocus = remember { mutableMapOf<String, FocusRequester>() }
-    var returnTo by remember { mutableStateOf<String?>(null) }
-
-    BackHandler(enabled = open != null) { returnTo = open; open = null }
-
-    val current = groups.firstOrNull { it.key == open }
-    if (current != null) {
-        TitleDetails(current)
-    } else {
-        PosterGrid(groups, gridState, tileFocus, header) { open = it }
-        LaunchedEffect(returnTo) {
-            returnTo?.let { key -> delay(50); runCatching { tileFocus[key]?.requestFocus() } }
-        }
-    }
-}
+// ---------- Releases ----------
 
 @Composable
-private fun PosterGrid(
-    groups: List<TitleGroup>, state: LazyGridState, tileFocus: MutableMap<String, FocusRequester>,
-    header: @Composable () -> Unit, onOpen: (String) -> Unit,
-) {
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(150.dp), state = state,
-        horizontalArrangement = Arrangement.spacedBy(20.dp), verticalArrangement = Arrangement.spacedBy(20.dp),
-        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 48.dp),
-    ) {
-        item(span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) { header() }
-        items(groups, key = { it.key }) { g ->
-            val n = g.releases.size
-            val sub = listOfNotNull(g.first.meta?.year?.toString(), if (n > 1) "$n releases" else formatSize(g.first.size)).joinToString(" · ")
-            PosterTile(
-                g.title, sub, g.first.meta?.poster, g.first.meta?.backdrop,
-                focusRequester = tileFocus.getOrPut(g.key) { FocusRequester() },
-            ) { onOpen(g.key) }
-        }
-    }
-}
-
-@Composable
-private fun TitleDetails(group: TitleGroup) {
-    val meta = group.first.meta
-    SetBackdrop(meta?.backdrop)
-    val firstItem = remember { FocusRequester() }
-    LaunchedEffect(group.key) { delay(50); runCatching { firstItem.requestFocus() } }
-    val sorted = if (group.first.kind == "tv") {
-        group.releases.sortedWith(compareByDescending<Release> { it.season ?: 0 }.thenByDescending { it.episode ?: 0 })
-    } else group.releases
-
-    Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
-        Box(Modifier.width(220.dp).height(330.dp).background(fallbackBrush(group.title), RoundedCornerShape(12.dp))) {
-            meta?.poster?.let { AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
-        }
-        Column {
-            TitleHeader(group.title, meta)
-            Text("Pick a release to download", color = Muted, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 20.dp, bottom = 6.dp))
-            ReleaseList(sorted, firstItem)
-        }
-    }
-}
-
-@Composable
-fun ReleaseList(releases: List<Release>, firstFocus: FocusRequester? = null) {
+fun ReleaseList(releases: List<Release>, firstFocus: FocusRequester? = null, onPlay: ((Release) -> Unit)? = null) {
     val scope = rememberCoroutineScope()
     val state = remember { mutableStateMapOf<String, String>() } // id -> "Queued ✓" / error
+    fun download(r: Release) {
+        if (state[r.id] == "Queued ✓" || state[r.id] == "Sending…") return
+        state[r.id] = "Sending…"
+        scope.launch { state[r.id] = try { Api.grab(r.id); "Queued ✓" } catch (e: Exception) { "Failed: ${e.message}" } }
+    }
     LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         itemsIndexed(releases, key = { _, r -> r.id }) { i, r ->
             val ep = if (r.season != null && r.episode != null) "S%02dE%02d  ".format(r.season, r.episode) else ""
             ListItem(
                 selected = false,
                 modifier = if (i == 0 && firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier,
-                onClick = {
-                    if (state[r.id] == "Queued ✓" || state[r.id] == "Sending…") return@ListItem
-                    state[r.id] = "Sending…"
-                    scope.launch {
-                        state[r.id] = try { Api.grab(r.id); "Queued ✓" } catch (e: Exception) { "Failed: ${e.message}" }
-                    }
-                },
-                headlineContent = { Text(ep + (r.quality ?: "") , maxLines = 1) },
+                onClick = { if (onPlay != null) onPlay(r) else download(r) },
+                onLongClick = { download(r) },
+                headlineContent = { Text(listOfNotNull(ep + (r.quality ?: ""), if (r.pack) "season pack" else null).joinToString("  ·  "), maxLines = 1) },
                 supportingContent = { Text(r.title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall) },
                 trailingContent = {
                     Column(horizontalAlignment = Alignment.End) {
@@ -398,17 +328,6 @@ fun ReleaseList(releases: List<Release>, firstFocus: FocusRequester? = null) {
                 },
             )
         }
-    }
-}
-
-@Composable
-fun BrowseScreen(cat: String) {
-    val (items, error, loading) = rememberLoad(cat) { Api.browse(cat) }
-    when {
-        loading && items == null -> Message("Fetching latest from omgwtfnzbs…")
-        error != null -> Message(error)
-        items.isNullOrEmpty() -> Message("Nothing here")
-        else -> ReleaseBrowser(items)
     }
 }
 
@@ -442,43 +361,6 @@ fun TvTextField(value: String, onChange: (String) -> Unit, placeholder: String, 
             }
         },
     )
-}
-
-@Composable
-fun SearchScreen() {
-    var query by remember { mutableStateOf("") }
-    var cat by remember { mutableStateOf("all") }
-    var results by remember { mutableStateOf<List<Release>?>(null) }
-    var status by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
-
-    fun run() {
-        if (query.isBlank()) return
-        status = "Searching…"
-        scope.launch {
-            try {
-                results = Api.search(query, cat)
-                status = if (results!!.isEmpty()) "No results" else null
-            } catch (e: Exception) {
-                status = e.message
-            }
-        }
-    }
-
-    val header: @Composable () -> Unit = {
-        Column {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                TvTextField(query, { query = it }, "Search omgwtfnzbs…", Modifier.width(520.dp), onDone = ::run)
-                listOf("all" to "All", "movies" to "Movies", "tv" to "TV").forEach { (k, label) ->
-                    if (cat == k) Button(onClick = { cat = k; run() }) { Text(label) }
-                    else OutlinedButton(onClick = { cat = k; run() }) { Text(label) }
-                }
-                Button(onClick = ::run) { Text("Search") }
-            }
-            status?.let { Text(it, modifier = Modifier.padding(top = 12.dp)) }
-        }
-    }
-    ReleaseBrowser(results ?: emptyList(), header)
 }
 
 // ---------- Downloads ----------

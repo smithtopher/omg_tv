@@ -54,7 +54,7 @@ class MainActivity : ComponentActivity() {
         Api.load(this)
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Bg, surface = Color(0xFF1C1C22))) {
-                CompositionLocalProvider(LocalContentColor provides Color.White) {
+                CompositionLocalProvider(LocalContentColor provides Color.White, LocalPlay provides ::playStream) {
                     App(resumeTick.intValue, ::play)
                 }
             }
@@ -72,25 +72,37 @@ class MainActivity : ComponentActivity() {
                 .putExtra("id", m.id).putExtra("name", m.name).putExtra("position", m.position),
         )
     }
+
+    /** Stream from Usenet: the player asks the server to open a release, then plays it. */
+    private fun playStream(r: StreamRequest) {
+        startActivity(
+            Intent(this, PlayerActivity::class.java)
+                .putExtra("tmdbId", r.tmdbId).putExtra("type", r.type)
+                .putExtra("season", r.season ?: -1).putExtra("episode", r.episode ?: -1)
+                .putExtra("releaseId", r.releaseId).putExtra("name", r.label).putExtra("fromStart", r.fromStart),
+        )
+    }
 }
 
-private val TABS = listOf("Library", "Movies", "TV", "Search", "Downloads", "Settings")
+private val TABS = listOf("Home", "Movies", "TV", "Search", "Library", "Downloads", "Settings")
 
 @Composable
 fun App(resumeTick: Int, onPlay: (Media) -> Unit) {
     var tab by remember { mutableIntStateOf(if (Api.baseUrl.isEmpty()) TABS.lastIndex else 0) }
-    var show by remember { mutableStateOf<String?>(null) } // drill-down into a TV show
+    var show by remember { mutableStateOf<String?>(null) } // drill-down into a downloaded TV show
+    val nav = remember { Nav() }
 
     val tabFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { tabFocus.requestFocus() } }
-    BackHandler(enabled = show != null) { show = null; runCatching { tabFocus.requestFocus() } }
+    BackHandler(enabled = show != null && nav.detail == null) { show = null; runCatching { tabFocus.requestFocus() } }
+    BackHandler(enabled = nav.detail != null) { nav.detail = null }
     val backdrop = remember { mutableStateOf<String?>(null) }
     // Tabs switch on focus (Plex-style), but only when the user is actually moving along the tab row.
     // Otherwise a screen change that drops focus onto a tab would hijack the selection.
     var lastHorizontalKey by remember { mutableLongStateOf(0L) }
     fun userMovingAlongTabs() = SystemClock.uptimeMillis() - lastHorizontalKey < 500
 
-    CompositionLocalProvider(LocalBackdrop provides backdrop) {
+    CompositionLocalProvider(LocalBackdrop provides backdrop, LocalNav provides nav) {
     Box(Modifier.fillMaxSize().background(Bg)) {
         // Faded artwork of whatever is focused, Plex-style
         Crossfade(targetState = backdrop.value, animationSpec = tween(400), label = "backdrop") { url ->
@@ -109,19 +121,23 @@ fun App(resumeTick: Int, onPlay: (Media) -> Unit) {
     ) {
         TabRow(selectedTabIndex = tab, modifier = Modifier.padding(bottom = 16.dp)) {
             TABS.forEachIndexed { i, label ->
-                Tab(selected = tab == i, modifier = if (tab == i) Modifier.focusRequester(tabFocus) else Modifier, onFocus = { if (userMovingAlongTabs() && tab != i) { tab = i; show = null } }, onClick = { tab = i; show = null }) {
+                Tab(selected = tab == i, modifier = if (tab == i) Modifier.focusRequester(tabFocus) else Modifier, onFocus = { if (userMovingAlongTabs() && tab != i) { tab = i; show = null; nav.detail = null; nav.returnKey = null } }, onClick = { tab = i; show = null; nav.detail = null; nav.returnKey = null }) {
                     Text(label, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium)
                 }
             }
         }
         Box(Modifier.fillMaxSize()) {
-            when (TABS[tab]) {
+            val detail = nav.detail
+            if (detail != null) {
+                DetailsScreen(detail, resumeTick)
+            } else when (TABS[tab]) {
+                "Home" -> HomeScreen()
+                "Movies" -> CatalogScreen("movie")
+                "TV" -> CatalogScreen("tv")
+                "Search" -> CatalogSearchScreen()
                 "Library" -> if (show == null) LibraryScreen(resumeTick, onPlay, onOpenShow = { show = it })
                              else ShowScreen(show!!, resumeTick, onPlay)
-                "Movies" -> BrowseScreen("movies")
-                "TV" -> BrowseScreen("tv")
-                "Search" -> SearchScreen()
-                "Downloads" -> DownloadsScreen(onOpenLibrary = { tab = 0 })
+                "Downloads" -> DownloadsScreen(onOpenLibrary = { tab = TABS.indexOf("Library") })
                 "Settings" -> SettingsScreen(onSaved = { tab = 0 })
             }
         }

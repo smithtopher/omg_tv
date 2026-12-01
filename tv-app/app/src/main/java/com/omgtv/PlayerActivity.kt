@@ -40,6 +40,7 @@ class PlayerActivity : ComponentActivity() {
     private lateinit var player: ExoPlayer
     private lateinit var view: PlayerView
     private lateinit var osd: TextView
+    private lateinit var status: TextView // big centred message while a stream is being opened
 
     private lateinit var mediaId: String
     private var info: PlayInfo? = null
@@ -56,7 +57,6 @@ class PlayerActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        mediaId = intent.getStringExtra("id")!!
 
         val httpFactory = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(10_000).setReadTimeoutMs(30_000)
         if (Api.token.isNotEmpty()) httpFactory.setDefaultRequestProperties(mapOf("X-Token" to Api.token))
@@ -68,6 +68,7 @@ class PlayerActivity : ComponentActivity() {
         player.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) = handleError(error)
             override fun onPlaybackStateChanged(state: Int) {
+                if (state == Player.STATE_READY) status.visibility = View.GONE
                 if (state == Player.STATE_ENDED) { reportProgress(); finish() }
             }
         })
@@ -85,15 +86,56 @@ class PlayerActivity : ComponentActivity() {
             setPadding(24, 12, 24, 12)
             visibility = View.GONE
         }
+        status = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
+            gravity = Gravity.CENTER
+            setPadding(96, 0, 96, 0)
+        }
         setContentView(FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             addView(view)
+            addView(status, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
             addView(osd, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply { setMargins(0, 48, 48, 0) })
         })
 
-        val resumeAt = intent.getDoubleExtra("position", 0.0).let { if (it > 30) it - 5 else 0.0 }
-        showOsd(intent.getStringExtra("name") ?: "", 3000)
-        start(resumeAt)
+        val name = intent.getStringExtra("name") ?: ""
+        val libraryId = intent.getStringExtra("id")
+        if (libraryId != null) {
+            mediaId = libraryId
+            status.visibility = View.GONE
+            showOsd(name, 3000)
+            start(resumeFrom(intent.getDoubleExtra("position", 0.0)))
+        } else {
+            openStream(name)
+        }
+    }
+
+    private fun resumeFrom(position: Double) = if (position > 30) position - 5 else 0.0
+
+    /** Ask the server to find/open a release on Usenet, then play it. */
+    private fun openStream(name: String) {
+        val req = StreamRequest(
+            type = intent.getStringExtra("type") ?: "movie",
+            tmdbId = intent.getIntExtra("tmdbId", 0),
+            season = intent.getIntExtra("season", -1).takeIf { it >= 0 },
+            episode = intent.getIntExtra("episode", -1).takeIf { it >= 0 },
+            releaseId = intent.getStringExtra("releaseId"),
+            label = name,
+        )
+        status.text = "$name\n\n" + if (req.releaseId != null) "Opening release…" else "Finding the best release…"
+        lifecycleScope.launch {
+            try {
+                val item = Api.openStream(req)
+                mediaId = item.id
+                status.text = "${item.name}\n\nStarting…\n${item.release}"
+                start(if (intent.getBooleanExtra("fromStart", false)) 0.0 else resumeFrom(item.position))
+            } catch (e: Exception) {
+                status.text = "Can't stream this one\n\n${e.message}\n\nHold OK on it to pick another release or download it."
+                delay(9000)
+                finish()
+            }
+        }
     }
 
     private fun start(at: Double, forceHls: Boolean = false) {
@@ -118,7 +160,9 @@ class PlayerActivity : ComponentActivity() {
                 if (pi.mode == "hls") showOsd("Transcoding on server", 2500)
                 startProgressLoop()
             } catch (e: Exception) {
-                Toast.makeText(this@PlayerActivity, "Playback failed: ${e.message}", Toast.LENGTH_LONG).show()
+                status.visibility = View.VISIBLE
+                status.text = "Playback failed\n\n${e.message}"
+                delay(6000)
                 finish()
             }
         }
@@ -203,6 +247,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun reportProgress() {
+        if (!::mediaId.isInitialized) return
         val pos = currentAbs()
         val dur = totalDuration()
         if (dur > 0) lifecycleScope.launch { Api.progress(mediaId, pos, dur) }
@@ -218,11 +263,12 @@ class PlayerActivity : ComponentActivity() {
         super.onDestroy()
         progressJob?.cancel()
         val pos = currentAbs(); val dur = totalDuration(); val sid = info?.sessionId
+        val id = if (::mediaId.isInitialized) mediaId else null
         player.release()
         // Fire-and-forget: save position and tell the server to stop transcoding.
         Thread {
             runBlocking {
-                if (dur > 0) Api.progress(mediaId, pos, dur)
+                if (dur > 0 && id != null) Api.progress(id, pos, dur)
                 sid?.let { Api.stopHls(it) }
             }
         }.start()
