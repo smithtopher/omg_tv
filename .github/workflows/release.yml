@@ -79,6 +79,8 @@ jobs:
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:32511/admin/api/state && break; sleep 1; done
           echo
           curl -sf http://127.0.0.1:32511/ | grep -q '<title>WTFlicks setup</title>'
+          curl -sf http://127.0.0.1:32511/watch | grep -q '<title>WTFlicks</title>'
+          curl -sf -o /dev/null http://127.0.0.1:32511/watch/hls.min.js
           test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:32511/api/status)" = 401
           cat server.log
           test -f "$WTFLICKS_DATA/config.json"

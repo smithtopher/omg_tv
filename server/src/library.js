@@ -154,7 +154,9 @@ export function decide(info, caps) {
     info.audio.find((a) => a.default && audioOk.has(a.codec)) || info.audio.find((a) => audioOk.has(a.codec)) || null;
   const anyAudio = info.audio.find((a) => a.default) || info.audio[0] || null;
 
-  const containerOk = /matroska|webm|mov|mp4/.test(info.formatNames);
+  const containerOk = caps.containers
+    ? (caps.containers.includes('mp4') && /mp4|mov/.test(info.formatNames)) || (caps.containers.includes('mkv') && /matroska/.test(info.formatNames))
+    : /matroska|webm|mov|mp4/.test(info.formatNames);
   const vOk = v && videoOk.has(v.codec) && (!caps.maxHeight || v.height <= caps.maxHeight);
   const aOk = !anyAudio || !!audioPick;
 

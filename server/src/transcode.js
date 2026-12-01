@@ -120,6 +120,8 @@ function waitForSegments(session, n = 2, timeoutMs = 45_000) {
   const started = Date.now();
   return new Promise((resolve, reject) => {
     const tick = () => {
+      // Stopped because a newer request (e.g. another seek) replaced it: not a failure.
+      if (session.killed) return reject(Object.assign(new Error('Replaced by a newer request'), { status: 409 }));
       if (session.error) return reject(new Error(session.error));
       let count = 0;
       try {

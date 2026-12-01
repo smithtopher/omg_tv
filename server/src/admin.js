@@ -18,8 +18,12 @@ import * as sab from './sab.js';
 import * as hls from './transcode.js';
 import { recent, LOG_FILE } from './log.js';
 
-/* global __ADMIN_HTML__ */
+/* global __ADMIN_HTML__, __WATCH_HTML__, __HLS_JS__ */
+// Packaged builds embed these at build time; from source they're read from disk.
 const adminHtml = () => (typeof __ADMIN_HTML__ !== 'undefined' ? __ADMIN_HTML__ : fs.readFileSync(new URL('../public/admin.html', import.meta.url), 'utf8'));
+const watchHtml = () => (typeof __WATCH_HTML__ !== 'undefined' ? __WATCH_HTML__ : fs.readFileSync(new URL('../public/watch.html', import.meta.url), 'utf8'));
+let hlsJs = null;
+const hlsJsSource = () => (hlsJs ??= typeof __HLS_JS__ !== 'undefined' ? __HLS_JS__ : fs.readFileSync(new URL('../node_modules/hls.js/dist/hls.min.js', import.meta.url), 'utf8'));
 
 const sessions = new Map(); // id -> expiry
 const SESSION_MS = 7 * 24 * 3600_000;
@@ -207,6 +211,18 @@ export async function handle(req, res, url) {
     return true;
   }
 
+  // The browser player (desktop client).
+  if (req.method === 'GET' && (p === '/watch' || p === '/watch/')) {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY' });
+    res.end(watchHtml());
+    return true;
+  }
+  if (req.method === 'GET' && p === '/watch/hls.min.js') {
+    res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'max-age=86400' });
+    res.end(hlsJsSource());
+    return true;
+  }
+
   // TV pairing: exchange the 6-digit code shown on the setup page for the access token.
   if (req.method === 'POST' && p === '/api/pair') {
     if (throttled(ip, 'pair')) return json(res, 429, { error: 'Too many tries; wait a minute' }), true;
@@ -260,6 +276,8 @@ export async function handle(req, res, url) {
       const r = applyEdit(await body(req));
       return json(res, 200, { ...publicSettings(), ...r }), true;
     }
+    // A browser signed in to this page can watch without typing the pairing code.
+    if (route === 'watch-token' && req.method === 'POST') return json(res, 200, { token: config.accessToken, name: os.hostname() }), true;
     if (route === 'logs' && req.method === 'GET') return json(res, 200, { lines: recent() }), true;
     if (route === 'import-sab' && req.method === 'POST') {
       const found = readSabnzbd();

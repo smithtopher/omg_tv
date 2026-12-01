@@ -30,6 +30,8 @@ function parseCaps(q) {
     video: q.get('video') ? q.get('video').split(',') : DEFAULT_CAPS.video,
     audio: q.get('audio') ? q.get('audio').split(',') : DEFAULT_CAPS.audio,
     maxHeight: Number(q.get('maxHeight') || DEFAULT_CAPS.maxHeight),
+    // Browsers only play MP4 directly; the TV app plays MKV too (and doesn't send this).
+    containers: q.get('containers') ? q.get('containers').split(',') : null,
   };
 }
 
