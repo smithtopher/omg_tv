@@ -38,7 +38,7 @@ async function walk(dir, out, depth = 0) {
 export async function scan() {
   const roots = new Set(config.mediaDirs);
   try {
-    for (const h of await sab.history(200)) {
+    if (sab.enabled()) for (const h of await sab.history(200)) {
       if (h.status === 'Completed' && h.storage) roots.add(h.storage);
     }
   } catch {
@@ -110,7 +110,8 @@ export async function probe(file, size) {
   const cached = probeCache.get(key);
   if (cached && cached.mtime === st.mtimeMs && cached.size === st.size) return cached;
 
-  const { stdout } = await run('ffprobe', ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file], {
+  if (!config.ffprobe) throw Object.assign(new Error('ffprobe was not found. Install ffmpeg (see the setup page).'), { status: 503 });
+  const { stdout } = await run(config.ffprobe, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file], {
     maxBuffer: 20 * 1024 * 1024,
   });
   const j = JSON.parse(stdout);

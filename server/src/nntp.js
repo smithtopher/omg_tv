@@ -2,7 +2,7 @@
 // Enough to fetch Usenet articles on demand for streaming.
 import tls from 'node:tls';
 import net from 'node:net';
-import { config } from './config.js';
+import { config, events } from './config.js';
 
 const CRLF_DOT_CRLF = Buffer.from('\r\n.\r\n');
 
@@ -107,7 +107,12 @@ function maxConns() {
   return Math.max(1, Math.min(config.nntp.connections, 30));
 }
 
+function noServer() {
+  return Object.assign(new Error('No Usenet provider is set up yet. Add one on the server\'s setup page.'), { status: 503 });
+}
+
 async function acquire() {
+  if (!config.nntp.host) throw noServer();
   while (idle.length) {
     const c = idle.pop();
     if (!c.dead) return c;
@@ -178,7 +183,25 @@ export async function stat(messageId) {
 
 export function closeAll() {
   for (const c of idle) c.fail(new Error('shutdown'));
+  open -= idle.length;
   idle.length = 0;
+}
+
+// New provider details: drop pooled connections so the next request uses them.
+events.on('usenet-changed', closeAll);
+
+/** Setup page "Test": connect, log in, check the server answers. */
+export async function testServer(server) {
+  const c = new Conn(server);
+  const t0 = Date.now();
+  try {
+    await c.open();
+    const r = await c.cmd('DATE');
+    return { ok: true, ms: Date.now() - t0, reply: r.line };
+  } finally {
+    try { c.sock?.write('QUIT\r\n'); } catch {}
+    c.fail(new Error('done'));
+  }
 }
 
 // ---- yEnc ----------------------------------------------------------------------

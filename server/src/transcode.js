@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
-import { config } from './config.js';
+import { spawn, execFile } from 'node:child_process';
+import { config, events } from './config.js';
 
 const HLS_ROOT = path.join(config.cacheDir, 'hls');
 fs.rmSync(HLS_ROOT, { recursive: true, force: true });
@@ -12,8 +12,74 @@ const sessions = new Map(); // sid -> session
 const SEGMENT_SECONDS = 4;
 const IDLE_KILL_MS = 90_000;
 
-function buildArgs({ file, start, decision, caps, dir }) {
+// ---- encoder choice ----------------------------------------------------------------
+// Hardware first (fast, cool, quiet), then software. Each candidate is proven with a tiny test
+// encode, because ffmpeg lists encoders it was built with even when the GPU/driver isn't there.
+
+const VAAPI_DEVICE = process.env.VAAPI_DEVICE || '/dev/dri/renderD128';
+const CANDIDATES = {
+  darwin: ['h264_videotoolbox', 'libx264'],
+  win32: ['h264_nvenc', 'h264_qsv', 'h264_amf', 'libx264'],
+  linux: ['h264_nvenc', 'h264_vaapi', 'h264_qsv', 'libx264'],
+}[process.platform] || ['libx264'];
+export const ENCODERS = ['h264_videotoolbox', 'h264_nvenc', 'h264_qsv', 'h264_amf', 'h264_vaapi', 'libx264'];
+
+function preInput(enc) {
+  return enc === 'h264_vaapi' ? ['-vaapi_device', VAAPI_DEVICE] : [];
+}
+
+function videoArgs(enc, height) {
+  const scale = `scale=-2:'min(${height},ih)'`;
+  const rate = ['-b:v', '10M', '-maxrate', '12M', '-bufsize', '20M'];
+  switch (enc) {
+    case 'h264_videotoolbox': return ['-c:v', enc, ...rate, '-profile:v', 'high', '-vf', `${scale},format=yuv420p`];
+    case 'h264_nvenc': return ['-c:v', enc, '-preset', 'p4', ...rate, '-profile:v', 'high', '-forced-idr', '1', '-vf', `${scale},format=yuv420p`];
+    case 'h264_qsv': return ['-c:v', enc, '-preset', 'faster', ...rate, '-profile:v', 'high', '-vf', `${scale},format=nv12`];
+    case 'h264_amf': return ['-c:v', enc, '-quality', 'speed', ...rate, '-profile:v', 'high', '-vf', `${scale},format=nv12`];
+    case 'h264_vaapi': return ['-c:v', enc, ...rate, '-profile:v', 'high', '-vf', `${scale},format=nv12,hwupload`];
+    default: return ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-maxrate', '12M', '-bufsize', '20M', '-profile:v', 'high', '-vf', `${scale},format=yuv420p`];
+  }
+}
+
+function tryEncoder(enc) {
+  return new Promise((resolve) => {
+    const args = ['-hide_banner', '-loglevel', 'error', ...preInput(enc), '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=24:duration=0.5',
+      ...videoArgs(enc, 360), '-frames:v', '6', '-f', 'null', '-'];
+    execFile(config.ffmpeg, args, { timeout: 20_000 }, (err) => resolve(!err));
+  });
+}
+
+let chosen = null; // Promise<string|null>
+export function encoder() {
+  if (!chosen) {
+    chosen = (async () => {
+      if (!config.ffmpeg) return null;
+      const list = config.encoder && config.encoder !== 'auto' ? [config.encoder, ...CANDIDATES] : CANDIDATES;
+      for (const enc of list) {
+        if (await tryEncoder(enc)) {
+          console.log(`[transcode] using ${enc}`);
+          return enc;
+        }
+      }
+      console.warn('[transcode] no working H.264 encoder found; files that need converting will fail');
+      return null;
+    })();
+  }
+  return chosen;
+}
+events.on('changed', () => { chosen = null; });
+
+/** For the setup page: which encoders work here. */
+export async function probeEncoders() {
+  if (!config.ffmpeg) return [];
+  const out = [];
+  for (const enc of [...new Set([...CANDIDATES, ...ENCODERS])]) out.push({ name: enc, works: await tryEncoder(enc) });
+  return out;
+}
+
+function buildArgs({ file, start, decision, caps, dir, enc }) {
   const args = ['-hide_banner', '-loglevel', 'error', '-nostdin'];
+  if (!decision.copyVideo) args.push(...preInput(enc));
   if (start > 0) args.push('-ss', String(start));
   args.push('-i', file, '-map', '0:v:0');
   if (decision.audioStream) args.push('-map', `0:${decision.audioStream.index}`);
@@ -22,15 +88,9 @@ function buildArgs({ file, start, decision, caps, dir }) {
   if (decision.copyVideo) {
     args.push('-c:v', 'copy');
   } else {
-    // Apple Silicon / Intel hardware encoder: fast and keeps the fans quiet.
+    if (!enc) throw Object.assign(new Error('This video needs converting, but no working H.264 encoder was found (check ffmpeg on the setup page).'), { status: 503 });
     const height = Math.min(caps.maxHeight || 1080, 1080);
-    args.push(
-      '-c:v', 'h264_videotoolbox',
-      '-b:v', '10M', '-maxrate', '12M', '-bufsize', '20M',
-      '-profile:v', 'high',
-      '-vf', `scale=-2:'min(${height},ih)',format=yuv420p`,
-      '-force_key_frames', `expr:gte(t,n_forced*${SEGMENT_SECONDS})`,
-    );
+    args.push(...videoArgs(enc, height), '-force_key_frames', `expr:gte(t,n_forced*${SEGMENT_SECONDS})`);
   }
 
   if (decision.audioStream) {
@@ -81,10 +141,18 @@ export async function start({ mediaId, file, start = 0, decision, caps, clientId
   const id = crypto.randomBytes(8).toString('hex');
   const dir = path.join(HLS_ROOT, id);
   fs.mkdirSync(dir, { recursive: true });
-  const args = buildArgs({ file, start, decision, caps, dir });
-  console.log(`[hls ${id}] ffmpeg ${args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ')}`);
+  if (!config.ffmpeg) throw Object.assign(new Error('ffmpeg was not found. Install it (see the setup page).'), { status: 503 });
+  const enc = decision.copyVideo ? null : await encoder();
+  let args;
+  try {
+    args = buildArgs({ file, start, decision, caps, dir, enc });
+  } catch (e) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    throw e;
+  }
+  console.log(`[hls ${id}] ffmpeg ${args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ').replace(/token=[^\s&"]+/g, 'token=***')}`);
 
-  const proc = spawn('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  const proc = spawn(config.ffmpeg, args, { stdio: ['ignore', 'ignore', 'pipe'] });
   const session = { id, mediaId, clientId, dir, proc, start, stderr: '', exited: false, error: null, lastSeen: Date.now() };
   proc.stderr.on('data', (d) => (session.stderr = (session.stderr + d).slice(-4000)));
   proc.on('exit', (code) => {

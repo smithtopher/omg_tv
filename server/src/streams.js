@@ -38,8 +38,7 @@ async function fetchNzb(rel) {
 }
 
 function internalUrl(id, container) {
-  const tok = config.accessToken ? `?token=${encodeURIComponent(config.accessToken)}` : '';
-  return `http://127.0.0.1:${config.port}/media/${id}/file.${container}${tok}`;
+  return `http://127.0.0.1:${config.port}/media/${id}/file.${container}?token=${encodeURIComponent(config.accessToken)}`;
 }
 
 /** Open one specific release for streaming. `title` = { type, tmdbId, season?, episode? }. */

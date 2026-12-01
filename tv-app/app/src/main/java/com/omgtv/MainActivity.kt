@@ -88,7 +88,7 @@ private val TABS = listOf("Home", "Movies", "TV", "Search", "Library", "Download
 
 @Composable
 fun App(resumeTick: Int, onPlay: (Media) -> Unit) {
-    var tab by remember { mutableIntStateOf(if (Api.baseUrl.isEmpty()) TABS.lastIndex else 0) }
+    var tab by remember { mutableIntStateOf(if (Api.baseUrl.isEmpty() || Api.token.isEmpty()) TABS.lastIndex else 0) }
     var show by remember { mutableStateOf<String?>(null) } // drill-down into a downloaded TV show
     val nav = remember { Nav() }
 

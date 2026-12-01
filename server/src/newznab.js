@@ -35,14 +35,15 @@ function attrMap(item) {
   return out;
 }
 
-function normalise(item) {
+function normalise(item, ix) {
   const attrs = attrMap(item);
   const title = String(item.title ?? '');
   const guid = typeof item.guid === 'object' ? item.guid['#text'] : item.guid;
   const link = item.enclosure?.url || item.link;
   const parsed = parseRelease(title);
   const rel = {
-    id: crypto.createHash('sha1').update(String(guid || link || title)).digest('hex').slice(0, 16),
+    id: crypto.createHash('sha1').update(`${ix.id || ix.url}|${guid || link || title}`).digest('hex').slice(0, 16),
+    indexer: ix.name,
     title,
     name: displayName(parsed),
     parsed,
@@ -59,31 +60,91 @@ function normalise(item) {
   return pub;
 }
 
-async function call(params, { enrichMeta = true } = {}) {
-  if (!config.omg.apiKey) throw Object.assign(new Error('OMG_API_KEY is not set in server/.env'), { status: 500 });
-  const url = new URL(config.omg.apiUrl);
-  url.searchParams.set('apikey', config.omg.apiKey);
-  if (config.omg.user) url.searchParams.set('user', config.omg.user);
-  url.searchParams.set('extended', '1');
-  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '') url.searchParams.set(k, v);
+const capsCache = new Map(); // indexer url -> { at, value }
 
-  const res = await fetch(url, { headers: { 'User-Agent': 'omg-tv/0.1' } });
+function indexerError(ix, msg, status = 502) {
+  return Object.assign(new Error(`${ix.name}: ${msg}`), { status });
+}
+
+async function fetchXml(ix, params) {
+  const url = new URL(ix.url);
+  url.searchParams.set('apikey', ix.apiKey);
+  if (ix.user) url.searchParams.set('user', ix.user);
+  for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null && v !== '') url.searchParams.set(k, v);
+  let res;
+  try {
+    res = await fetch(url, { headers: { 'User-Agent': 'WTFlicks/1.0' }, signal: AbortSignal.timeout(30_000) });
+  } catch (e) {
+    throw indexerError(ix, `can't reach ${new URL(ix.url).host} (${e.cause?.code || e.message})`);
+  }
   const text = await res.text();
-  if (!res.ok) throw Object.assign(new Error(`Indexer HTTP ${res.status}: ${text.slice(0, 200)}`), { status: 502 });
-
+  if (!res.ok) throw indexerError(ix, `HTTP ${res.status}: ${text.slice(0, 160)}`);
   const doc = parser.parse(text);
-  if (doc.error) {
-    throw Object.assign(new Error(`Indexer error ${doc.error.code}: ${doc.error.description}`), { status: 502 });
-  }
+  if (doc.error) throw indexerError(ix, `${doc.error.description || 'error'} (code ${doc.error.code})`);
+  return { doc, text };
+}
+
+/** What searches does this indexer support? (t=caps, cached for a day) */
+export async function capsFor(ix) {
+  const hit = capsCache.get(ix.url);
+  if (hit && Date.now() - hit.at < 86_400_000) return hit.value;
+  const { doc } = await fetchXml(ix, { t: 'caps' });
+  const s = doc.caps?.searching || {};
+  const params = (k) => (s[k]?.available === 'yes' ? String(s[k].supportedParams || 'q').split(',').map((x) => x.trim()) : []);
+  const value = {
+    search: s.search?.available !== 'no',
+    movie: params('movie-search'),
+    tv: params('tv-search'),
+    server: doc.caps?.server?.title || null,
+  };
+  capsCache.set(ix.url, { at: Date.now(), value });
+  return value;
+}
+
+/** Used by the setup page's Test button. */
+export async function testIndexer(ix) {
+  const caps = await capsFor({ ...ix, url: ix.url });
+  // caps doesn't always check the key; a tiny search does.
+  await fetchXml(ix, { t: 'search', q: 'test', limit: 1, cat: CATEGORIES.all });
+  return caps;
+}
+
+async function callOne(ix, params, { enrichMeta = true } = {}) {
+  const { doc, text } = await fetchXml(ix, { extended: '1', ...params });
   const channel = doc.rss?.channel;
-  if (!channel) throw Object.assign(new Error(`Unexpected indexer response: ${text.slice(0, 200)}`), { status: 502 });
+  if (!channel) throw indexerError(ix, `unexpected response: ${text.slice(0, 160)}`);
   const items = channel.item ? (Array.isArray(channel.item) ? channel.item : [channel.item]) : [];
-  const rels = items.map(normalise);
-  if (!enrichMeta) {
-    for (const r of rels) r.kind = kindOf(r);
-    return rels;
+  const rels = items.map((it) => normalise(it, ix));
+  for (const r of rels) r.kind = kindOf(r);
+  return enrichMeta ? enrich(rels) : rels;
+}
+
+function noIndexers() {
+  return Object.assign(new Error('No indexer is set up yet. Add one on the server\'s setup page.'), { status: 503 });
+}
+
+/** Ask every enabled indexer; merge, drop duplicates (same release posted on several), newest first. */
+async function callAll(build, opts) {
+  const ixs = config.indexers;
+  if (!ixs.length) throw noIndexers();
+  const results = await Promise.allSettled(ixs.map(async (ix) => {
+    const built = await build(ix);
+    if (!built) return [];
+    const { fallback, ...params } = built;
+    const r = await callOne(ix, params, opts);
+    return r.length || !fallback ? r : callOne(ix, fallback, opts);
+  }));
+  const ok = results.filter((r) => r.status === 'fulfilled').flatMap((r) => r.value);
+  const failed = results.filter((r) => r.status === 'rejected');
+  for (const f of failed) console.warn(`[indexer] ${f.reason.message}`);
+  if (!ok.length && failed.length === results.length) throw failed[0].reason;
+  const seen = new Map();
+  for (const r of ok) {
+    const k = `${r.title.toLowerCase()}|${Math.round(r.size / 1e6)}`;
+    const prev = seen.get(k);
+    if (!prev || (r.grabs || 0) > (prev.grabs || 0)) seen.set(k, r);
   }
-  return enrich(rels);
+  return [...seen.values()].sort((a, b) => String(b.pubDate).localeCompare(String(a.pubDate)));
 }
 
 function kindOf(r) {
@@ -105,35 +166,34 @@ async function enrich(releases) {
 
 export async function search({ q, cat = 'all', offset = 0, limit = 100 }) {
   const catId = CATEGORIES[cat] ?? cat;
-  return call({ t: 'search', q, cat: catId, offset, limit });
+  return callAll(() => ({ t: 'search', q, cat: catId, offset, limit }));
 }
 
 export async function latest({ cat = 'all', offset = 0, limit = 100 }) {
   return search({ q: '', cat, offset, limit });
 }
 
-/** Movie releases by IMDb id (falls back to a title search). No TMDB enrichment: the caller knows the title. */
+const sxe = (season, ep) => (ep != null ? `S${String(season).padStart(2, '0')}E${String(ep).padStart(2, '0')}` : `S${String(season).padStart(2, '0')}`);
+
+/** Movie releases: by IMDb id where the indexer supports it, else by title + year. No TMDB enrichment (caller knows the title). */
 export async function movieSearch({ imdbid, q, limit = 100 }) {
   const id = imdbid ? String(imdbid).replace(/^tt/, '') : '';
-  let r = id ? await call({ t: 'movie', imdbid: id, cat: CATEGORIES.movies, limit }, { enrichMeta: false }) : [];
-  if (!r.length && q) r = await call({ t: 'search', q, cat: CATEGORIES.movies, limit }, { enrichMeta: false });
-  return r;
+  const text = { t: 'search', q, cat: CATEGORIES.movies, limit };
+  return callAll(async (ix) => {
+    const caps = await capsFor(ix).catch(() => ({ movie: [] }));
+    if (id && caps.movie.includes('imdbid')) return { t: 'movie', imdbid: id, cat: CATEGORIES.movies, limit, fallback: q ? text : null };
+    return q ? text : null;
+  }, { enrichMeta: false });
 }
 
-/** TV releases by TVDB id + season (+ episode). Falls back to "Show S01E02" text search. */
+/** TV releases: by TVDB id + season/episode where supported, else "Show S01E02". */
 export async function tvSearch({ tvdbid, q, season, ep, limit = 100 }) {
-  let r = tvdbid ? await call({ t: 'tvsearch', tvdbid, season, ep, cat: CATEGORIES.tv, limit }, { enrichMeta: false }) : [];
-  if (!r.length && q) {
-    const tag = ep != null ? `S${String(season).padStart(2, '0')}E${String(ep).padStart(2, '0')}` : `S${String(season).padStart(2, '0')}`;
-    r = await call({ t: 'search', q: `${q} ${tag}`, cat: CATEGORIES.tv, limit }, { enrichMeta: false });
-  }
-  return r;
-}
-
-export async function caps() {
-  const url = new URL(config.omg.apiUrl);
-  url.searchParams.set('t', 'caps');
-  url.searchParams.set('apikey', config.omg.apiKey);
-  const res = await fetch(url);
-  return parser.parse(await res.text());
+  const text = q ? { t: 'search', q: `${q} ${sxe(season, ep)}`, cat: CATEGORIES.tv, limit } : null;
+  return callAll(async (ix) => {
+    const caps = await capsFor(ix).catch(() => ({ tv: [] }));
+    const base = { t: 'tvsearch', season, ep, cat: CATEGORIES.tv, limit, fallback: text };
+    if (tvdbid && caps.tv.includes('tvdbid')) return { ...base, tvdbid };
+    if (q && caps.tv.includes('q')) return { ...base, q, fallback: text };
+    return text;
+  }, { enrichMeta: false });
 }

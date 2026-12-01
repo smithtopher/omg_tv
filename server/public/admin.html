@@ -1,0 +1,390 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WTFlicks setup</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #0d0a14; --panel: #17121f; --panel2: #1f1829; --line: #2d2438;
+    --fg: #f1edf6; --mute: #a49cb0; --acc: #ff8a1e; --acc2: #ffb347; --ok: #4ade80; --bad: #f87171;
+  }
+  * { box-sizing: border-box }
+  body { margin: 0; background: radial-gradient(1200px 600px at 20% -10%, #2a1446 0%, var(--bg) 60%); background-attachment: fixed;
+         color: var(--fg); font: 15px/1.5 system-ui, -apple-system, Segoe UI, sans-serif; }
+  main { max-width: 880px; margin: 0 auto; padding: 24px 16px 96px }
+  header { display: flex; align-items: center; gap: 14px; margin-bottom: 20px }
+  header h1 { margin: 0; font-size: 26px; letter-spacing: -.5px }
+  header h1 b { color: var(--acc) }
+  header .ver { color: var(--mute); font-size: 13px }
+  header .sp { flex: 1 }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px 20px; margin: 14px 0 }
+  section h2 { margin: 0 0 4px; font-size: 17px; display: flex; align-items: center; gap: 10px }
+  section > p.lead { margin: 0 0 14px; color: var(--mute); font-size: 14px }
+  .tick { width: 22px; height: 22px; border-radius: 50%; display: inline-grid; place-items: center; font-size: 13px; flex: none;
+          border: 2px solid var(--line); color: transparent }
+  .tick.on { background: var(--ok); border-color: var(--ok); color: #062; }
+  .opt { font-size: 12px; color: var(--mute); font-weight: 400; border: 1px solid var(--line); border-radius: 99px; padding: 0 8px }
+  label { display: block; font-size: 13px; color: var(--mute); margin: 10px 0 4px }
+  input[type=text], input[type=password], input[type=number], input[type=url], select, textarea {
+    width: 100%; background: var(--panel2); color: var(--fg); border: 1px solid var(--line); border-radius: 8px; padding: 9px 11px; font: inherit }
+  input:focus, select:focus, textarea:focus { outline: 2px solid var(--acc); outline-offset: -1px; border-color: transparent }
+  textarea { min-height: 70px; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px }
+  .row { display: grid; gap: 10px; grid-template-columns: 1fr 1fr }
+  .row3 { display: grid; gap: 10px; grid-template-columns: 2fr 1fr 1fr }
+  @media (max-width: 640px) { .row, .row3 { grid-template-columns: 1fr } }
+  button { font: inherit; border-radius: 8px; padding: 8px 14px; cursor: pointer; border: 1px solid var(--line); background: var(--panel2); color: var(--fg) }
+  button:hover { border-color: var(--acc) }
+  button.primary { background: var(--acc); border-color: var(--acc); color: #1a0d00; font-weight: 600 }
+  button.primary:hover { background: var(--acc2) }
+  button.link { background: none; border: none; color: var(--acc); padding: 0 }
+  .actions { display: flex; gap: 10px; align-items: center; margin-top: 14px; flex-wrap: wrap }
+  .msg { font-size: 14px } .msg.ok { color: var(--ok) } .msg.bad { color: var(--bad) }
+  .ix { border: 1px solid var(--line); border-radius: 10px; padding: 4px 14px 14px; margin: 10px 0; background: #140f1b }
+  .check { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--fg); font-size: 14px }
+  .check input { width: auto }
+  .pair { display: flex; gap: 24px; align-items: center; flex-wrap: wrap }
+  .code { font: 700 44px/1 ui-monospace, Menlo, Consolas, monospace; letter-spacing: 8px; color: var(--acc);
+          background: #0b0810; border: 1px dashed var(--acc); border-radius: 12px; padding: 14px 18px }
+  ol { margin: 6px 0 0; padding-left: 20px; color: var(--mute) } ol b, ol code { color: var(--fg) }
+  code { background: #0b0810; border: 1px solid var(--line); border-radius: 5px; padding: 1px 6px; font-size: 13px }
+  pre { background: #0b0810; border: 1px solid var(--line); border-radius: 8px; padding: 12px; max-height: 360px; overflow: auto; font-size: 12px; white-space: pre-wrap; word-break: break-all }
+  .gate { max-width: 420px; margin: 12vh auto 0 }
+  .muted { color: var(--mute); font-size: 13px }
+  .hide { display: none !important }
+  a { color: var(--acc) }
+  details summary { cursor: pointer; color: var(--mute) }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>WTF<b>licks</b></h1>
+    <span class="ver" id="ver"></span>
+    <span class="sp"></span>
+    <button class="link hide" id="logout">Sign out</button>
+  </header>
+
+  <!-- First visit: choose a password. Later: sign in. -->
+  <section class="gate hide" id="gate">
+    <h2 id="gateTitle">Sign in</h2>
+    <p class="lead" id="gateLead"></p>
+    <form id="gateForm">
+      <label for="gatePw">Admin password</label>
+      <input type="password" id="gatePw" autocomplete="current-password" required minlength="6">
+      <div class="actions"><button class="primary" type="submit" id="gateBtn">Sign in</button><span class="msg" id="gateMsg"></span></div>
+    </form>
+  </section>
+
+  <div id="app" class="hide">
+    <section>
+      <h2><span class="tick" id="t-pair">✓</span>Pair your TV</h2>
+      <div class="pair">
+        <div class="code" id="code">······</div>
+        <ol>
+          <li>Install <b>WTFlicks</b> on the Fire TV (see the README for the Downloader code).</li>
+          <li>Open it. It finds this computer by itself; otherwise enter <code id="url"></code></li>
+          <li>Type this pairing code on the TV.</li>
+        </ol>
+      </div>
+      <div class="actions">
+        <button id="newCode">New code</button>
+        <button id="unpair">Unpair all TVs</button>
+        <span class="msg" id="pairMsg"></span>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="tick" id="t-indexer">✓</span>Indexers</h2>
+      <p class="lead">Any Newznab indexer (NZBgeek, omgwtfnzbs, DrunkenSlug, NZBFinder…). Find the API URL and key in your account settings on the indexer's site. Add several and WTFlicks searches them all.</p>
+      <div id="indexers"></div>
+      <div class="actions">
+        <button id="addIx">+ Add indexer</button>
+        <button class="primary" id="saveIx">Save indexers</button>
+        <span class="msg" id="ixMsg"></span>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="tick" id="t-usenet">✓</span>Usenet provider</h2>
+      <p class="lead">Your news server login (Newshosting, Eweka, Frugal, UsenetExpress…). Used to stream articles on demand.</p>
+      <div class="row3">
+        <div><label for="u-host">Server</label><input type="text" id="u-host" placeholder="news.example.com"></div>
+        <div><label for="u-port">Port</label><input type="number" id="u-port" value="563"></div>
+        <div><label for="u-conn">Connections</label><input type="number" id="u-conn" value="10" min="1" max="50"></div>
+      </div>
+      <div class="row">
+        <div><label for="u-user">Username</label><input type="text" id="u-user" autocomplete="off"></div>
+        <div><label for="u-pass">Password</label><input type="password" id="u-pass" autocomplete="new-password"></div>
+      </div>
+      <label class="check"><input type="checkbox" id="u-ssl" checked> Use SSL (port 563 usually)</label>
+      <p class="muted">Use fewer connections than your plan allows if SABnzbd or another app shares the account.</p>
+      <div class="actions">
+        <button class="primary" id="saveU">Save</button>
+        <button id="testU">Test</button>
+        <button id="importSab" class="hide">Import from SABnzbd</button>
+        <span class="msg" id="uMsg"></span>
+      </div>
+    </section>
+
+    <section>
+      <h2><span class="tick" id="t-tmdb">✓</span>TMDB (posters and listings)</h2>
+      <p class="lead">Free. Create an account at <a href="https://www.themoviedb.org/settings/api" target="_blank" rel="noopener">themoviedb.org/settings/api</a> and paste the API key (v3) or read access token.</p>
+      <label for="tmdb">API key</label><input type="password" id="tmdb" autocomplete="off">
+      <div class="actions"><button class="primary" id="saveT">Save</button><button id="testT">Test</button><span class="msg" id="tMsg"></span></div>
+    </section>
+
+    <section>
+      <h2><span class="tick" id="t-ffmpeg">✓</span>Video conversion (ffmpeg)</h2>
+      <p class="lead">Needed to check files and convert the ones the TV can't play directly.</p>
+      <div id="ffStatus" class="muted"></div>
+      <details id="ffHelp" class="hide" style="margin-top:10px">
+        <summary>How to install ffmpeg</summary>
+        <p class="muted">Mac: <code>brew install ffmpeg</code> &nbsp; Windows: <code>winget install Gyan.FFmpeg</code> &nbsp; Ubuntu/Debian: <code>sudo apt install ffmpeg</code> &nbsp; Fedora: <code>sudo dnf install ffmpeg</code>. Then press "Look again".</p>
+      </details>
+      <div class="row">
+        <div><label for="enc">Encoder</label>
+          <select id="enc">
+            <option value="auto">Automatic (best that works here)</option>
+            <option value="h264_videotoolbox">Apple VideoToolbox</option>
+            <option value="h264_nvenc">NVIDIA NVENC</option>
+            <option value="h264_qsv">Intel Quick Sync</option>
+            <option value="h264_amf">AMD AMF</option>
+            <option value="h264_vaapi">VA-API (Linux)</option>
+            <option value="libx264">Software (x264)</option>
+          </select></div>
+        <div><label for="ffpath">ffmpeg location (optional)</label><input type="text" id="ffpath" placeholder="found automatically"></div>
+      </div>
+      <div class="actions"><button class="primary" id="saveF">Save</button><button id="rescanF">Look again</button><button id="testF">Check encoders</button><span class="msg" id="fMsg"></span></div>
+    </section>
+
+    <section>
+      <h2><span class="tick" id="t-sab">✓</span>SABnzbd <span class="opt">optional</span></h2>
+      <p class="lead">Only for "download to keep". Streaming doesn't need it.</p>
+      <div class="row">
+        <div><label for="s-url">Address</label><input type="text" id="s-url" placeholder="http://localhost:8080"></div>
+        <div><label for="s-key">API key</label><input type="password" id="s-key" autocomplete="off"></div>
+      </div>
+      <label for="dirs">Library folders (one per line). Finished downloads in these show under Library on the TV.</label>
+      <textarea id="dirs"></textarea>
+      <div class="actions"><button class="primary" id="saveS">Save</button><button id="testS">Test</button><span class="msg" id="sMsg"></span></div>
+    </section>
+
+    <section>
+      <h2>Advanced</h2>
+      <div class="row">
+        <div><label for="port">Port</label><input type="number" id="port" min="1024" max="65535"></div>
+        <div><label for="pw2">Change admin password</label><input type="password" id="pw2" autocomplete="new-password" placeholder="new password"></div>
+      </div>
+      <div class="actions"><button class="primary" id="saveA">Save</button><span class="msg" id="aMsg"></span></div>
+      <p class="muted" id="paths"></p>
+      <details id="logsBox"><summary>Server log</summary><div class="actions"><button id="refreshLogs">Refresh</button></div><pre id="logs"></pre></details>
+    </section>
+  </div>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let S = null; // settings as last returned by the server
+
+async function api(path, opts = {}) {
+  const r = await fetch('/admin/api/' + path, {
+    method: opts.method || 'GET',
+    headers: { 'Content-Type': 'application/json', 'X-WTFlicks': '1' },
+    body: opts.body ? JSON.stringify(opts.body) : undefined,
+  });
+  const j = await r.json().catch(() => ({}));
+  if (r.status === 401) { showGate(); throw new Error(j.error || 'Sign in'); }
+  if (!r.ok) throw new Error(j.error || 'HTTP ' + r.status);
+  return j;
+}
+
+function say(id, text, ok) {
+  const el = $(id);
+  el.textContent = text || '';
+  el.className = 'msg' + (ok === true ? ' ok' : ok === false ? ' bad' : '');
+}
+
+async function busy(btn, fn) {
+  btn.disabled = true;
+  try { await fn(); } finally { btn.disabled = false; }
+}
+
+// ---- gate ----
+let hasPassword = false;
+function showGate() {
+  $('app').classList.add('hide');
+  $('logout').classList.add('hide');
+  $('gate').classList.remove('hide');
+  $('gateTitle').textContent = hasPassword ? 'Sign in' : 'Welcome to WTFlicks';
+  $('gateLead').textContent = hasPassword ? '' : 'Choose an admin password for this setup page. Anyone on your network can reach it, so it protects your logins.';
+  $('gateBtn').textContent = hasPassword ? 'Sign in' : 'Create password';
+  $('gatePw').autocomplete = hasPassword ? 'current-password' : 'new-password';
+  $('gatePw').focus();
+}
+
+$('gateForm').onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    await api(hasPassword ? 'login' : 'password', { method: 'POST', body: { password: $('gatePw').value } });
+    $('gatePw').value = '';
+    say('gateMsg', '');
+    start();
+  } catch (err) { say('gateMsg', err.message, false); }
+};
+$('logout').onclick = async () => { await api('logout', { method: 'POST' }).catch(() => {}); hasPassword = true; showGate(); };
+
+// ---- main ----
+async function start() {
+  const st = await (await fetch('/admin/api/state')).json();
+  hasPassword = st.hasPassword;
+  $('ver').textContent = st.version;
+  if (!st.loggedIn) return showGate();
+  $('gate').classList.add('hide');
+  $('app').classList.remove('hide');
+  $('logout').classList.remove('hide');
+  await Promise.all([loadSettings(), loadStatus()]);
+}
+
+const keyPlaceholder = (set, hint) => (set ? `saved ${hint || ''} (leave blank to keep)` : '');
+
+function ixRow(ix = { name: '', url: '', enabled: true }) {
+  const d = document.createElement('div');
+  d.className = 'ix';
+  d.dataset.id = ix.id || '';
+  d.innerHTML = `
+    <div class="row">
+      <div><label>Name</label><input type="text" class="n" placeholder="NZBgeek"></div>
+      <div><label>API URL</label><input type="text" class="u" placeholder="https://api.nzbgeek.info"></div>
+    </div>
+    <label>API key</label><input type="password" class="k" autocomplete="off">
+    <label class="check"><input type="checkbox" class="e"> Enabled</label>
+    <div class="actions"><button class="t">Test</button><button class="r">Remove</button><span class="msg"></span></div>`;
+  d.querySelector('.n').value = ix.name || '';
+  d.querySelector('.u').value = ix.url || '';
+  d.querySelector('.k').placeholder = keyPlaceholder(ix.apiKeySet, ix.apiKeyHint);
+  d.querySelector('.e').checked = ix.enabled !== false;
+  d.querySelector('.r').onclick = () => d.remove();
+  d.querySelector('.t').onclick = (e) => busy(e.target, async () => {
+    const m = d.querySelector('.msg');
+    m.textContent = 'Testing…'; m.className = 'msg';
+    const r = await api('test/indexer', { method: 'POST', body: readIx(d) });
+    m.textContent = r.message; m.className = 'msg ' + (r.ok ? 'ok' : 'bad');
+  });
+  return d;
+}
+const readIx = (d) => ({ id: d.dataset.id || undefined, name: d.querySelector('.n').value, url: d.querySelector('.u').value, apiKey: d.querySelector('.k').value, enabled: d.querySelector('.e').checked });
+
+function fill(s) {
+  S = s;
+  const box = $('indexers');
+  box.innerHTML = '';
+  for (const ix of s.indexers) box.appendChild(ixRow(ix));
+  if (!s.indexers.length) box.appendChild(ixRow());
+  $('u-host').value = s.usenet.host || '';
+  $('u-port').value = s.usenet.port || 563;
+  $('u-conn').value = s.usenet.connections || 10;
+  $('u-user').value = s.usenet.username || '';
+  $('u-pass').value = '';
+  $('u-pass').placeholder = keyPlaceholder(s.usenet.passwordSet);
+  $('u-ssl').checked = s.usenet.ssl !== false;
+  $('tmdb').value = '';
+  $('tmdb').placeholder = keyPlaceholder(s.tmdbKeySet, s.tmdbKeyHint);
+  $('s-url').value = s.sab.url || '';
+  $('s-key').value = '';
+  $('s-key').placeholder = keyPlaceholder(s.sab.apiKeySet);
+  $('dirs').value = (s.mediaDirs || []).join('\n');
+  $('enc').value = s.encoder || 'auto';
+  $('ffpath').value = s.ffmpegPath || '';
+  $('port').value = s.port;
+}
+
+async function loadSettings() { fill(await api('settings')); }
+
+async function loadStatus() {
+  const st = await api('status');
+  $('code').textContent = st.pairingCode;
+  $('url').textContent = st.urls[0] || `http://localhost:${st.port}`;
+  $('ver').textContent = `${st.version} · ${st.hostname}`;
+  const c = st.configured;
+  $('t-indexer').classList.toggle('on', c.indexer);
+  $('t-usenet').classList.toggle('on', c.usenet);
+  $('t-tmdb').classList.toggle('on', c.tmdb);
+  $('t-sab').classList.toggle('on', c.sab);
+  $('t-ffmpeg').classList.toggle('on', !!st.ffmpeg.path);
+  $('t-pair').classList.toggle('on', c.indexer && c.usenet && c.tmdb && !!st.ffmpeg.path);
+  $('ffStatus').innerHTML = st.ffmpeg.path
+    ? `Found <code>${esc(st.ffmpeg.path)}</code>${st.ffmpeg.version ? ' · ' + esc(st.ffmpeg.version.replace(/ Copyright.*/, '')) : ''}<br>Converting with: <b>${esc(st.ffmpeg.encoder || 'nothing works yet')}</b>`
+    : '<span class="msg bad">ffmpeg not found on this computer.</span>';
+  $('ffHelp').classList.toggle('hide', !!st.ffmpeg.path);
+  $('importSab').classList.toggle('hide', !st.sabnzbdFound);
+  $('paths').textContent = `Settings and log: ${st.dataDir}`;
+}
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+async function save(msgId, body, after) {
+  say(msgId, 'Saving…');
+  try {
+    const r = await api('settings', { method: 'PUT', body });
+    fill(r);
+    say(msgId, r.portChanged ? 'Saved. Restart the server for the new port.' : 'Saved', true);
+    await loadStatus();
+    if (after) await after();
+  } catch (e) { say(msgId, e.message, false); }
+}
+
+async function test(kind, msgId, body) {
+  say(msgId, 'Testing…');
+  try {
+    const r = await api('test/' + kind, { method: 'POST', body });
+    say(msgId, r.message, r.ok);
+  } catch (e) { say(msgId, e.message, false); }
+}
+
+$('addIx').onclick = () => $('indexers').appendChild(ixRow());
+$('saveIx').onclick = (e) => busy(e.target, () => save('ixMsg', { indexers: [...document.querySelectorAll('.ix')].map(readIx).filter((x) => x.url) }));
+
+const usenetBody = () => ({ usenet: { host: $('u-host').value, port: $('u-port').value, connections: $('u-conn').value, username: $('u-user').value, password: $('u-pass').value, ssl: $('u-ssl').checked } });
+$('saveU').onclick = (e) => busy(e.target, () => save('uMsg', usenetBody()));
+$('testU').onclick = (e) => busy(e.target, () => test('usenet', 'uMsg', usenetBody().usenet));
+$('importSab').onclick = (e) => busy(e.target, async () => {
+  try { const r = await api('import-sab', { method: 'POST' }); fill(r); say('uMsg', r.message, true); await loadStatus(); }
+  catch (err) { say('uMsg', err.message, false); }
+});
+
+$('saveT').onclick = (e) => busy(e.target, () => save('tMsg', { tmdbKey: $('tmdb').value }));
+$('testT').onclick = (e) => busy(e.target, () => test('tmdb', 'tMsg', { tmdbKey: $('tmdb').value }));
+
+$('saveF').onclick = (e) => busy(e.target, () => save('fMsg', { encoder: $('enc').value, ffmpegPath: $('ffpath').value }));
+$('rescanF').onclick = (e) => busy(e.target, async () => { await api('rescan-tools', { method: 'POST' }); await loadStatus(); say('fMsg', 'Checked', true); });
+$('testF').onclick = (e) => busy(e.target, () => test('ffmpeg', 'fMsg', {}));
+
+const sabBody = () => ({ sab: { url: $('s-url').value, apiKey: $('s-key').value }, mediaDirs: $('dirs').value.split('\n') });
+$('saveS').onclick = (e) => busy(e.target, () => save('sMsg', sabBody()));
+$('testS').onclick = (e) => busy(e.target, () => test('sab', 'sMsg', sabBody().sab));
+
+$('saveA').onclick = (e) => busy(e.target, async () => {
+  if ($('pw2').value) {
+    try { await api('password', { method: 'POST', body: { password: $('pw2').value } }); $('pw2').value = ''; }
+    catch (err) { return say('aMsg', err.message, false); }
+  }
+  await save('aMsg', { port: $('port').value });
+});
+
+$('newCode').onclick = (e) => busy(e.target, async () => { const r = await api('pairing/new', { method: 'POST' }); $('code').textContent = r.pairingCode; say('pairMsg', 'New code ready', true); });
+$('unpair').onclick = (e) => busy(e.target, async () => {
+  if (!confirm('Unpair every TV? Each one will need the new code.')) return;
+  const r = await api('unpair-all', { method: 'POST' });
+  $('code').textContent = r.pairingCode;
+  say('pairMsg', 'All TVs unpaired', true);
+});
+
+async function loadLogs() { $('logs').textContent = (await api('logs')).lines.join('\n'); $('logs').scrollTop = 1e9; }
+$('logsBox').ontoggle = () => { if ($('logsBox').open) loadLogs(); };
+$('refreshLogs').onclick = loadLogs;
+
+start().catch((e) => { document.body.innerHTML = '<main><p>Can\'t reach the server: ' + esc(e.message) + '</p></main>'; });
+</script>
+</body>
+</html>

@@ -99,8 +99,25 @@ object Api {
         val code = conn.responseCode
         val text = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
         val json = runCatching { JSONObject(text) }.getOrElse { JSONObject() }
+        if (code == 401 && json.optBoolean("needsPairing")) throw ApiException("Not paired with the server. Open Settings and enter the pairing code.")
         if (code !in 200..299) throw ApiException(json.optString("error", "HTTP $code"))
         json
+    }
+
+    /** Swap the 6-digit code from the setup page for this server's access token. */
+    suspend fun pair(server: String, code: String): String = withContext(Dispatchers.IO) {
+        val conn = URL("$server/api/pair").openConnection() as HttpURLConnection
+        conn.requestMethod = "POST"
+        conn.connectTimeout = 5000
+        conn.readTimeout = 15000
+        conn.doOutput = true
+        conn.setRequestProperty("Content-Type", "application/json")
+        conn.outputStream.use { it.write(JSONObject().put("code", code).toString().toByteArray()) }
+        val status = conn.responseCode
+        val text = (if (status in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
+        val j = runCatching { JSONObject(text) }.getOrElse { JSONObject() }
+        if (status !in 200..299) throw ApiException(j.optString("error", "HTTP $status"))
+        j.getString("token")
     }
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")

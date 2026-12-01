@@ -1,16 +1,19 @@
 import { config } from './config.js';
 import { parseRelease, displayName } from './release.js';
 
-async function api(params) {
-  const url = new URL('/api', config.sab.url);
-  url.searchParams.set('apikey', config.sab.apiKey);
+export const enabled = () => !!(config.sab.url && config.sab.apiKey);
+
+async function api(params, sab = config.sab) {
+  if (!sab.url || !sab.apiKey) throw Object.assign(new Error('SABnzbd is not set up (optional: add it on the setup page to download releases).'), { status: 503 });
+  const url = new URL('/api', sab.url);
+  url.searchParams.set('apikey', sab.apiKey);
   url.searchParams.set('output', 'json');
   for (const [k, v] of Object.entries(params)) if (v !== undefined) url.searchParams.set(k, v);
   let res;
   try {
-    res = await fetch(url);
+    res = await fetch(url, { signal: AbortSignal.timeout(15_000) });
   } catch (e) {
-    throw Object.assign(new Error(`Can't reach SABnzbd at ${config.sab.url} (is it running?)`), { status: 502 });
+    throw Object.assign(new Error(`Can't reach SABnzbd at ${sab.url} (is it running?)`), { status: 502 });
   }
   const json = await res.json().catch(() => null);
   if (!res.ok || !json) throw Object.assign(new Error(`SABnzbd HTTP ${res.status}`), { status: 502 });
@@ -78,4 +81,10 @@ export async function remove(id, { deleteFiles = false } = {}) {
 export async function pauseResume(paused) {
   await api({ mode: paused ? 'pause' : 'resume' });
   return { ok: true };
+}
+
+export async function test(sab) {
+  const r = await api({ mode: 'version' }, sab);
+  await api({ mode: 'queue', limit: 1 }, sab); // version doesn't need the key; this does
+  return { ok: true, version: r.version };
 }

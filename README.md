@@ -1,90 +1,146 @@
-# omg tv
+# WTFlicks
 
-A small Plex-style setup: a **Fire TV app** that talks to a **server on your Mac**. Browse films
-and TV from TMDB (posters, seasons, episode stills), press Play, and the server finds the best
-release on omgwtfnzbs and **streams it straight from Usenet**. Nothing is downloaded first: articles
-are fetched as the player asks for them. Or send a release to **SABnzbd** to keep it. Playback is
-either the original file (direct play) or transcoded with ffmpeg + VideoToolbox when the Fire Stick
-can't decode it.
+Browse films and TV on your Fire TV (posters, seasons, episode stills from TMDB), press Play, and
+WTFlicks finds a release on your Usenet indexer and **streams it straight from your Usenet
+provider**. Nothing is downloaded first. Or send a release to SABnzbd to keep it.
+
+Two parts:
+- **The server** runs on a computer at home (Mac, Windows or Linux). It talks to your indexer,
+  your Usenet provider and TMDB, and converts video when the TV can't play it directly.
+- **The app** runs on a Fire TV (or any Android TV / Google TV).
+
+You need your own:
+- a **Newznab indexer** account (NZBgeek, omgwtfnzbs, DrunkenSlug, NZBFinder…), for its API key;
+- a **Usenet provider** account (Newshosting, Eweka, Frugal…), for its server, username and password;
+- a free **TMDB** API key from [themoviedb.org/settings/api](https://www.themoviedb.org/settings/api).
+
+## 1. Install the server
+
+**macOS or Linux** (Terminal):
+```sh
+curl -fsSL https://github.com/smithtopher/omg_tv/releases/latest/download/install.sh | sh
+```
+
+**Windows 10/11** (PowerShell):
+```powershell
+irm https://github.com/smithtopher/omg_tv/releases/latest/download/install.ps1 | iex
+```
+
+The installer puts the server in your user folder, installs **ffmpeg** if it's missing (Homebrew,
+apt/dnf/pacman, or winget), starts it now and every time you log in, and opens the setup page.
+Run it again to update.
+
+<details><summary>Manual install / uninstall</summary>
+
+- Download the file for your system from the [latest release](https://github.com/smithtopher/omg_tv/releases/latest)
+  (`wtflicks-macos-arm64`, `wtflicks-macos-x64`, `wtflicks-linux-x64`, `wtflicks-linux-arm64`,
+  `wtflicks-windows-x64.exe`) and run it. It prints the setup page address. You need ffmpeg installed.
+- Uninstall (macOS/Linux): `curl -fsSL …/install.sh | sh -s -- --uninstall`
+- Uninstall (Windows): `& ([scriptblock]::Create((irm …/install.ps1))) -Uninstall`
+</details>
+
+## 2. Set it up
+
+Open the setup page (the installer opens it; otherwise `http://<that computer's IP>:32500`):
+
+1. Choose an **admin password** for the page.
+2. Add your **indexer(s)**: API URL and key, then **Test**.
+3. Add your **Usenet provider**. If SABnzbd is installed on the same computer, **Import from
+   SABnzbd** fills it in.
+4. Paste your **TMDB** key.
+5. Optional: **SABnzbd** address and key, for "download to keep".
+
+Every section has a **Test** button. Saved passwords and keys are never shown again: leave a
+field blank to keep what's saved.
+
+## 3. Install the TV app
+
+On the Fire TV:
+1. Install **Downloader** (by AFTVnews) from the Amazon Appstore.
+2. Settings → My Fire TV → Developer options → **Install unknown apps** → turn on **Downloader**.
+   (No Developer options? Settings → My Fire TV → About → click the device name 7 times.)
+3. Open Downloader and enter:
+   `https://github.com/smithtopher/omg_tv/releases/latest/download/wtflicks.apk`
+4. Install, open **WTFlicks**. It finds the server on your network; type the **pairing code**
+   shown at the top of the setup page.
+
+## Using it
+
+- **Home / Movies / TV / Search** browse TMDB. **OK** on a film or episode plays it.
+- **Hold OK** on an episode (or "Choose release" on a film) to pick a specific release.
+  There, OK streams it and hold OK sends it to SABnzbd.
+- In the player: Left/Right seek ±10 s (hold Right for +60 s), Rewind/Fast-forward ±30 s,
+  OK shows controls (audio and subtitle tracks).
+- **Library** lists finished downloads from the folders set on the setup page.
+
+## How streaming works
+
+When you press Play, the server:
+1. searches every enabled indexer (by IMDb id for films, TVDB id + season/episode for TV, where
+   the indexer supports it) and ranks results for the TV: 1080p, h264/hevc, sensible size, popular;
+2. fetches the NZB and works out where the video sits: a bare MKV/MP4, a byte-split, a stored 7z, or
+   **stored RAR volumes, including password-protected RAR5** (password from the NZB, decrypted on
+   the fly);
+3. spot-checks the articles still exist, then serves the video with byte ranges, fetching ~700 KB
+   articles from your provider only as the player needs them.
+
+If a release can't be streamed it tries the next (up to 6). Not supported yet: compressed archives,
+encrypted 7z, old-style encrypted RAR4, RAR-inside-RAR. Download those instead. Missing articles
+become a brief glitch rather than stopping playback.
+
+Video the TV can't decode is converted with ffmpeg using the best encoder that works on the
+server: Apple VideoToolbox, NVIDIA NVENC, Intel Quick Sync, AMD AMF, VA-API, or software x264.
+
+## Privacy and security
+
+- Your keys and passwords stay on the server, in a settings file only your user can read:
+  `~/Library/Application Support/WTFlicks` (macOS), `%APPDATA%\WTFlicks` (Windows),
+  `~/.config/wtflicks` (Linux). They're masked in the log.
+- The setup page needs the admin password. The TV needs the pairing code once; "Unpair all TVs"
+  on the setup page revokes every paired TV.
+- The server is meant for your home network. Don't forward its port to the internet.
+
+## Troubleshooting
+
+- **TV can't find the server:** both must be on the same network (not a guest network). Type the
+  address from the setup page into the app's Settings. On Windows, allow WTFlicks through the
+  firewall on private networks.
+- **"Can't stream this one":** hold OK to try another release, or download it.
+- **Logs:** setup page → Advanced → Server log.
+
+---
+
+## Development
+
+```sh
+cd server && npm install && npm start      # runs from source; settings as above
+cd tv-app && ./gradlew assembleDebug       # app-debug.apk
+```
+
+A `server/.env` (see `.env.example`) seeds the settings on the very first run only; after that the
+setup page is the source of truth.
+
+**Building release files:** `cd server && npm run build` builds this machine's server binary;
+`node build/build.mjs linux-x64 linux-arm64 windows-x64 macos-arm64 macos-x64` builds them all
+(macOS ones need a Mac). Pushing a `v*` tag runs `.github/workflows/release.yml`, which builds every
+binary and the signed APK, tests the server on macOS, Linux and Windows, and publishes a release with
+the installers.
+
+**App signing:** release APKs are signed with a dedicated key, kept outside the repo and given to CI
+as the `WTFLICKS_KEYSTORE_B64` / `WTFLICKS_KEYSTORE_PASSWORD` secrets. Every release must use the same
+key, or Fire TVs refuse to install the update. Back it up.
 
 ```
 Fire TV app (Kotlin, Compose for TV, Media3/ExoPlayer)
-        │  HTTP on your LAN (UDP 32515 for auto-discovery)
+        │  HTTP on your LAN (UDP 32515 for discovery), token from pairing
         ▼
-omg-tv server (Node, port 32500)
-  ├── TMDB ──────────────────── catalog: trending/popular, search, seasons, episodes, artwork
-  ├── omgwtfnzbs Newznab API ── releases by IMDb / TVDB id (API key stays on the Mac)
-  ├── Usenet (NNTP) ─────────── streams releases on demand (login read from sabnzbd.ini)
-  ├── SABnzbd API ───────────── grab, queue, history (key read from sabnzbd.ini)
-  ├── library scan ──────────── ~/Downloads/complete + MEDIA_DIRS, ffprobe
+WTFlicks server (Node, single executable, port 32500)
+  ├── setup page ─────────────── admin password, settings, Test buttons, pairing code, logs
+  ├── TMDB ──────────────────── catalog, search, seasons, episodes, artwork (proxied + cached)
+  ├── Newznab indexers ──────── releases by IMDb / TVDB id, merged across indexers
+  ├── Usenet (NNTP) ─────────── streams releases on demand
+  ├── SABnzbd (optional) ────── download to keep
   └── playback
-        ├── direct: byte-range file serving (MKV/MP4 + codecs the TV reports)
-        └── HLS: ffmpeg, copies video when it can, otherwise h264_videotoolbox;
-                 DTS/TrueHD audio becomes EAC3 5.1 (or AAC stereo)
+        ├── direct: byte-range serving
+        └── HLS: ffmpeg, copies what the TV can play, converts the rest
 ```
-
-## Server (Mac)
-
-```sh
-cd server
-npm install
-$EDITOR .env          # OMG_API_KEY, TMDB_API_KEY
-npm start
-```
-
-It prints the URL to use, e.g. `http://192.168.0.236:32500`. Open that URL in a browser
-for a basic test page (search, downloads, library).
-
-SABnzbd's address and API key are read automatically from
-`~/Library/Application Support/SABnzbd/sabnzbd.ini`.
-
-## Fire TV app
-
-1. On the Fire Stick: Settings → My Fire TV → Developer options → **ADB debugging** on.
-   (If Developer options is hidden: Settings → My Fire TV → About → click the device name 7 times.)
-2. Find its IP: Settings → My Fire TV → About → Network.
-3. Build and install:
-   ```sh
-   cd tv-app
-   ./gradlew assembleDebug
-   adb connect <firestick-ip>:5555      # accept the prompt on the TV
-   adb install -r app/build/outputs/apk/debug/app-debug.apk
-   ```
-4. Open **omg tv**. It finds the Mac on the network automatically (or you can type the URL
-   in Settings).
-
-### Remote
-- Home / Movies / TV / Search browse TMDB. OK on a film or episode plays it; **hold OK** on an
-  episode (or "Choose release" on a film) to pick a specific release, where hold OK = download.
-
-### Remote controls in the player
-- Left / Right (with controls hidden): seek -10 s / +10 s (hold right to seek +60 s)
-- Rewind / Fast-forward buttons: -30 s / +30 s
-- Center: show controls (audio and subtitle track selection)
-- When transcoding, seeking past what has been transcoded so far restarts ffmpeg at that point.
-
-## Streaming from Usenet
-
-When you press Play on a title, the server:
-1. finds releases on omgwtfnzbs (by IMDb id for films, TVDB id + season/episode for TV) and ranks
-   them for the Fire Stick (1080p, h264/hevc, sensible size, popular);
-2. fetches the NZB and works out where the video sits: a bare MKV/MP4, a byte-split, or **stored
-   RAR volumes, including password-protected RAR5** (the password comes from the NZB; data is
-   decrypted on the fly);
-3. spot-checks that the articles still exist, then serves the video over HTTP with byte ranges,
-   fetching ~700 KB articles from your provider as needed (16 parts read ahead).
-
-If the best release can't be streamed it tries the next one (up to 6). Not supported yet:
-compressed archives, encrypted 7z, old-style encrypted RAR4, and RAR-inside-RAR. Use "hold OK →
-download" for those. Missing articles are zero-filled (a brief glitch) rather than stopping playback.
-
-It uses half of SABnzbd's connection count to your provider (`NNTP_CONNECTIONS` to change).
-
-## Notes / next steps
-- Posters, backdrops, synopses and episode stills come from TMDB, matched by release name
-  (or by the IMDb id when omgwtfnzbs provides one). Matches are cached in `server/data/tmdb.json`
-  and images in `server/cache/img`, and the TV loads images through the Mac's `/img` proxy.
-- Things sent to SABnzbd have to finish (and unpack) before they show in Library; streaming
-  doesn't need SABnzbd at all.
-- Watch progress for streamed titles is kept per film/episode, so Resume works across releases.
-- Set `ACCESS_TOKEN` in `.env` if your LAN isn't trusted, and enter the same token in the app.

@@ -4,6 +4,16 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Version comes from the release tag in CI (APP_VERSION=1.2.3); local builds are 0.0.0-dev.
+val appVersion: String = System.getenv("APP_VERSION")?.removePrefix("v") ?: "0.0.0-dev"
+val appVersionCode: Int = appVersion.substringBefore('-').split('.').map { it.toIntOrNull() ?: 0 }
+    .let { (it.getOrElse(0) { 0 } * 10000) + (it.getOrElse(1) { 0 } * 100) + it.getOrElse(2) { 0 } }.coerceAtLeast(1)
+
+// Release signing key, from the environment so it never lives in the repo:
+// WTFLICKS_KEYSTORE (path), WTFLICKS_KEYSTORE_PASSWORD, WTFLICKS_KEY_ALIAS, WTFLICKS_KEY_PASSWORD.
+// Every release must use the same key, or Fire TVs refuse to install the update.
+val releaseKeystore: String? = System.getenv("WTFLICKS_KEYSTORE")?.takeIf { file(it).exists() }
+
 android {
     namespace = "com.omgtv"
     compileSdk = 36
@@ -12,13 +22,22 @@ android {
         applicationId = "com.omgtv"
         minSdk = 25 // Fire OS 6+
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = appVersionCode
+        versionName = appVersion
+    }
+    signingConfigs {
+        if (releaseKeystore != null) create("release") {
+            storeFile = file(releaseKeystore)
+            storePassword = System.getenv("WTFLICKS_KEYSTORE_PASSWORD")
+            keyAlias = System.getenv("WTFLICKS_KEY_ALIAS") ?: "wtflicks"
+            keyPassword = System.getenv("WTFLICKS_KEY_PASSWORD") ?: System.getenv("WTFLICKS_KEYSTORE_PASSWORD")
+        }
     }
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug") // sideload-only app
+            // Without the release key (e.g. a local build) fall back to the debug key.
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
     compileOptions {

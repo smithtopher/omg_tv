@@ -1,0 +1,136 @@
+# Builds the server for every platform and the signed Fire TV app, tests them, and publishes a
+# GitHub release. Runs when you push a version tag:
+#
+#   git tag v0.2.0 && git push origin v0.2.0
+#
+# Can also be run by hand (Actions tab → Release → Run workflow) to build and test without publishing.
+#
+# Secrets needed (Settings → Secrets and variables → Actions):
+#   WTFLICKS_KEYSTORE_B64       base64 of the release keystore (.jks)
+#   WTFLICKS_KEYSTORE_PASSWORD  its password
+# Optional, to publish releases to a different (e.g. public) repo than this one:
+#   variable RELEASE_REPO = owner/name, secret RELEASE_TOKEN = token with contents:write on it
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  NODE_VERSION: '22'
+
+jobs:
+  server-mac:
+    name: Server (macOS)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '${{ env.NODE_VERSION }}', cache: npm, cache-dependency-path: server/package-lock.json }
+      - run: npm ci
+        working-directory: server
+      - name: Build macOS binaries (signed ad hoc)
+        working-directory: server
+        run: VERSION="${GITHUB_REF_NAME#v}" node build/build.mjs macos-arm64 macos-x64
+      - uses: actions/upload-artifact@v4
+        with: { name: server-mac, path: 'server/dist/wtflicks-*', if-no-files-found: error }
+
+  server-other:
+    name: Server (Linux, Windows)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '${{ env.NODE_VERSION }}', cache: npm, cache-dependency-path: server/package-lock.json }
+      - run: npm ci
+        working-directory: server
+      - name: Build Linux and Windows binaries
+        working-directory: server
+        run: VERSION="${GITHUB_REF_NAME#v}" node build/build.mjs linux-x64 linux-arm64 windows-x64
+      - uses: actions/upload-artifact@v4
+        with: { name: server-other, path: 'server/dist/wtflicks-*', if-no-files-found: error }
+
+  test:
+    name: Test on ${{ matrix.os }}
+    needs: [server-mac, server-other]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, bin: wtflicks-macos-arm64 }
+          - { os: macos-15, bin: wtflicks-macos-x64, run: 'arch -x86_64' }
+          - { os: ubuntu-latest, bin: wtflicks-linux-x64 }
+          - { os: windows-latest, bin: wtflicks-windows-x64.exe }
+    runs-on: ${{ matrix.os }}
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { pattern: 'server-*', merge-multiple: true }
+      - name: Start the server and check the setup page and API
+        env: { WTFLICKS_DATA: '${{ runner.temp }}/wtfdata', PORT: '32511' }
+        run: |
+          chmod +x ${{ matrix.bin }} || true
+          ${{ matrix.run }} ./${{ matrix.bin }} --version
+          ${{ matrix.run }} ./${{ matrix.bin }} > server.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:32511/admin/api/state && break; sleep 1; done
+          echo
+          curl -sf http://127.0.0.1:32511/ | grep -q '<title>WTFlicks setup</title>'
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:32511/api/status)" = 401
+          cat server.log
+          test -f "$WTFLICKS_DATA/config.json"
+
+  apk:
+    name: Fire TV app
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17', cache: gradle }
+      - name: Build signed APK
+        working-directory: tv-app
+        env:
+          KEYSTORE_B64: ${{ secrets.WTFLICKS_KEYSTORE_B64 }}
+          WTFLICKS_KEYSTORE_PASSWORD: ${{ secrets.WTFLICKS_KEYSTORE_PASSWORD }}
+          WTFLICKS_KEY_ALIAS: wtflicks
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then echo "::error::WTFLICKS_KEYSTORE_B64 secret is missing; releases must be signed with the same key every time"; exit 1; fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          export WTFLICKS_KEYSTORE="$RUNNER_TEMP/release.jks"
+          export APP_VERSION="${GITHUB_REF_NAME#v}"
+          [[ "$APP_VERSION" =~ ^[0-9] ]] || export APP_VERSION="0.0.0-ci"
+          ./gradlew --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/wtflicks.apk"
+          rm -f "$RUNNER_TEMP/release.jks"
+      - uses: actions/upload-artifact@v4
+        with: { name: apk, path: '${{ runner.temp }}/wtflicks.apk', if-no-files-found: error }
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, apk]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN || github.token }}
+          REPO: ${{ vars.RELEASE_REPO || github.repository }}
+        run: |
+          cp install/install.sh install/install.ps1 out/
+          # Installers default to this repo; point them at the release repo if different.
+          sed -i "s#smithtopher/omg_tv#$REPO#g" out/install.sh out/install.ps1
+          (cd out && sha256sum * > SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" out/* --repo "$REPO" --title "WTFlicks $GITHUB_REF_NAME" --generate-notes --notes-file - <<'EOF'
+          ## Install the server
+          **macOS / Linux:** `curl -fsSL https://github.com/${{ vars.RELEASE_REPO || github.repository }}/releases/latest/download/install.sh | sh`
+
+          **Windows (PowerShell):** `irm https://github.com/${{ vars.RELEASE_REPO || github.repository }}/releases/latest/download/install.ps1 | iex`
+
+          Then open the setup page it prints. On the Fire TV, install `wtflicks.apk` (see the README for the Downloader app steps).
+          EOF

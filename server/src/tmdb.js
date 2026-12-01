@@ -21,12 +21,27 @@ async function limited(fn) {
   }
 }
 
+// TMDB accepts either a v3 API key (32 hex chars) or a v4 "read access token" (a long JWT).
+function auth(url, key) {
+  if (key.length > 40) return { Authorization: `Bearer ${key}` };
+  url.searchParams.set('api_key', key);
+  return {};
+}
+
+export async function testKey(key) {
+  const url = new URL('https://api.themoviedb.org/3/configuration');
+  const res = await fetch(url, { headers: auth(url, key), signal: AbortSignal.timeout(15_000) });
+  if (res.status === 401) throw new Error('TMDB rejected the key');
+  if (!res.ok) throw new Error(`TMDB HTTP ${res.status}`);
+  return { ok: true };
+}
+
 async function get(pathname, params = {}) {
   const url = new URL(`https://api.themoviedb.org/3${pathname}`);
-  url.searchParams.set('api_key', config.tmdbKey);
+  const headers = auth(url, config.tmdbKey);
   for (const [k, v] of Object.entries(params)) if (v != null && v !== '') url.searchParams.set(k, v);
   return limited(async () => {
-    const res = await fetch(url);
+    const res = await fetch(url, { headers, signal: AbortSignal.timeout(20_000) });
     if (res.status === 404) return null;
     if (!res.ok) throw new Error(`TMDB HTTP ${res.status}`);
     return res.json();
@@ -127,7 +142,7 @@ const LISTS = {
 };
 
 function need() {
-  if (!config.tmdbKey) throw Object.assign(new Error('TMDB_API_KEY is not set in server/.env'), { status: 500 });
+  if (!config.tmdbKey) throw Object.assign(new Error('No TMDB key is set up yet. Add one on the server\'s setup page.'), { status: 503 });
 }
 
 export async function list(type, which, page = 1) {

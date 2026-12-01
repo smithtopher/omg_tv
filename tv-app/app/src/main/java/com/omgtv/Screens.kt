@@ -332,7 +332,7 @@ fun ReleaseList(releases: List<Release>, firstFocus: FocusRequester? = null, onP
 }
 
 @Composable
-fun TvTextField(value: String, onChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, onDone: () -> Unit = {}) {
+fun TvTextField(value: String, onChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, number: Boolean = false, onDone: () -> Unit = {}) {
     val keyboard = LocalSoftwareKeyboardController.current
     var focused by remember { mutableStateOf(false) }
     BasicTextField(
@@ -341,7 +341,7 @@ fun TvTextField(value: String, onChange: (String) -> Unit, placeholder: String, 
         singleLine = true,
         textStyle = TextStyle(color = Color.White, fontSize = 20.sp),
         cursorBrush = SolidColor(Accent),
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, keyboardType = if (number) androidx.compose.ui.text.input.KeyboardType.NumberPassword else androidx.compose.ui.text.input.KeyboardType.Text),
         keyboardActions = KeyboardActions(onDone = { keyboard?.hide(); onDone() }),
         modifier = modifier
             .onFocusChanged { focused = it.isFocused }
@@ -433,46 +433,74 @@ fun DownloadsScreen(onOpenLibrary: () -> Unit) {
 @Composable
 fun SettingsScreen(onSaved: () -> Unit) {
     val ctx = LocalContext.current
-    var server by remember { mutableStateOf(Api.baseUrl.ifEmpty { "http://192.168.0.2:32500" }) }
-    var token by remember { mutableStateOf(Api.token) }
+    var server by remember { mutableStateOf(Api.baseUrl) }
+    var code by remember { mutableStateOf("") }
     var status by remember { mutableStateOf<String?>(null) }
+    var paired by remember { mutableStateOf(Api.baseUrl.isNotEmpty() && Api.token.isNotEmpty()) }
     val scope = rememberCoroutineScope()
     SetBackdrop(null)
 
-    fun test(save: Boolean) {
-        status = "Connecting…"
-        val prevUrl = Api.baseUrl; val prevTok = Api.token
-        Api.baseUrl = server.trimEnd('/'); Api.token = token
+    fun describe(s: org.json.JSONObject): String {
+        val missing = listOfNotNull(
+            "an indexer".takeUnless { s.optBoolean("indexer") },
+            "a Usenet provider".takeUnless { s.optBoolean("usenet") },
+            "a TMDB key".takeUnless { s.optBoolean("tmdb") },
+        )
+        val where = s.optString("setupUrl").ifEmpty { Api.baseUrl }
+        return if (missing.isEmpty()) "Connected to ${s.optString("name")}. All set."
+        else "Connected to ${s.optString("name")}, but the server still needs ${missing.joinToString(", ")}. Finish setup at $where"
+    }
+
+    fun pair() {
+        val url = server.trim().trimEnd('/').let { if (it.startsWith("http")) it else "http://$it" }
+        if (code.trim().length != 6) { status = "Enter the 6-digit code shown on the server's setup page"; return }
+        status = "Pairing…"
         scope.launch {
             try {
-                val s = Api.status()
-                status = "Connected to ${s.optString("name")} · SABnzbd ${if (s.optBoolean("sab")) "ok" else "NOT reachable"} · indexer key ${if (s.optBoolean("indexer")) "set" else "MISSING"}"
-                if (save) { Api.save(ctx, server, token); onSaved() }
+                val token = Api.pair(url, code.trim())
+                Api.save(ctx, url, token)
+                paired = true
+                code = ""
+                status = describe(Api.status())
+                Api.invalidate("")
+                delay(1500)
+                onSaved()
             } catch (e: Exception) {
-                status = "Failed: ${e.message}"
-                Api.baseUrl = prevUrl; Api.token = prevTok
+                status = "Couldn't pair: ${e.message}"
             }
         }
     }
 
+    fun test() {
+        status = "Connecting…"
+        scope.launch { status = try { describe(Api.status()) } catch (e: Exception) { "Failed: ${e.message}" } }
+    }
+
     LaunchedEffect(Unit) {
         if (Api.baseUrl.isEmpty()) {
-            status = "Looking for your Mac on the network…"
+            status = "Looking for the WTFlicks server on your network…"
             val found = Api.discover()
-            if (found != null) { server = found; status = "Found $found. Press Save." } else status = "No server found automatically. Enter the address shown in the server's terminal."
+            status = if (found != null) { server = found; "Found $found. Enter the pairing code from its setup page." }
+                     else "No server found automatically. Enter the address the server printed (e.g. http://192.168.1.20:32500)."
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.width(720.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.width(760.dp)) {
         Text("Server", style = MaterialTheme.typography.titleLarge)
-        TvTextField(server, { server = it }, "http://192.168.x.x:32500", Modifier.fillMaxWidth())
-        TvTextField(token, { token = it }, "Access token (optional)", Modifier.fillMaxWidth())
+        TvTextField(server, { server = it; paired = false }, "http://192.168.x.x:32500", Modifier.fillMaxWidth())
+        if (!paired) {
+            Text("Pairing code (open the server's setup page in a browser to see it)", color = Muted, style = MaterialTheme.typography.bodySmall)
+            TvTextField(code, { code = it.filter(Char::isDigit).take(6) }, "6-digit code", Modifier.width(320.dp), number = true, onDone = ::pair)
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Button(onClick = { test(save = true) }) { Text("Save") }
-            OutlinedButton(onClick = { test(save = false) }) { Text("Test") }
+            if (!paired) Button(onClick = ::pair) { Text("Pair") }
+            else {
+                Button(onClick = ::test) { Text("Test connection") }
+                OutlinedButton(onClick = { paired = false; status = "Enter the code shown on the setup page" }) { Text("Pair again") }
+            }
             OutlinedButton(onClick = {
                 status = "Searching…"
-                scope.launch { val f = Api.discover(); if (f != null) { server = f; status = "Found $f" } else status = "Nothing answered" }
+                scope.launch { val f = Api.discover(); if (f != null) { if (f != server) paired = false; server = f; status = "Found $f" } else status = "Nothing answered" }
             }) { Text("Find server") }
         }
         status?.let { Text(it) }

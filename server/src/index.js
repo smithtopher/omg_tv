@@ -1,9 +1,11 @@
+import './log.js'; // first: captures console output for the setup page
+import { config, VERSION, APP_NAME } from './config.js';
+import * as admin from './admin.js';
 import http from 'node:http';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import dgram from 'node:dgram';
-import { config } from './config.js';
 import * as nzb from './newznab.js';
 import * as sab from './sab.js';
 import * as library from './library.js';
@@ -134,13 +136,18 @@ const routes = [];
 const route = (method, pattern, fn) => routes.push({ method, re: new RegExp(`^${pattern}$`), fn });
 
 route('GET', '/api/status', async () => {
-  let sabOk = true;
-  try {
-    await sab.queue();
-  } catch {
-    sabOk = false;
+  let sabOk = false;
+  if (sab.enabled()) {
+    try {
+      await sab.queue();
+      sabOk = true;
+    } catch {}
   }
-  return { name: os.hostname(), sab: sabOk, indexer: !!config.omg.apiKey, mediaDirs: config.mediaDirs };
+  return {
+    name: os.hostname(), version: VERSION, sab: sabOk, sabEnabled: sab.enabled(),
+    indexer: config.indexers.length > 0, usenet: !!config.nntp.host, tmdb: !!config.tmdbKey,
+    setupUrl: admin.lanUrls()[0] || null,
+  };
 });
 
 route('GET', '/api/browse', async ({ q }) => ({
@@ -283,9 +290,16 @@ const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const p = url.pathname;
 
-  if (config.accessToken && (p.startsWith('/api') || p.startsWith('/media') || p.startsWith('/hls'))) {
+  try {
+    if (await admin.handle(req, res, url)) return;
+  } catch (e) {
+    return send(res, e.status || 500, { error: e.message });
+  }
+
+  // Everything the TV uses needs the token it got when pairing.
+  if ((p.startsWith('/api/') || p.startsWith('/media/') || p.startsWith('/hls/'))) {
     const token = req.headers['x-token'] || url.searchParams.get('token');
-    if (token !== config.accessToken) return send(res, 401, { error: 'bad token' });
+    if (token !== config.accessToken) return send(res, 401, { error: 'Not paired with this server', needsPairing: true });
   }
 
   // Media bytes
@@ -315,25 +329,33 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // Tiny web UI for testing from a laptop browser
-  if (req.method === 'GET' && (p === '/' || p === '/index.html')) {
-    return serveFile(req, res, path.join(config.root, 'public/index.html'));
-  }
   send(res, 404, { error: 'no route' });
 });
 
+server.on('error', (e) => {
+  if (e.code === 'EADDRINUSE') {
+    console.error(`Port ${config.port} is already in use (is ${APP_NAME} already running?). Set a different port with PORT=… or on the setup page.`);
+  } else {
+    console.error(e.message);
+  }
+  process.exit(1);
+});
+
 server.listen(config.port, '0.0.0.0', () => {
-  const ips = Object.values(os.networkInterfaces()).flat().filter((i) => i && i.family === 'IPv4' && !i.internal).map((i) => i.address);
-  console.log(`omg-tv server on port ${config.port}  →  ${ips.map((ip) => `http://${ip}:${config.port}`).join('  ')}`);
-  console.log(`SABnzbd: ${config.sab.url} (key ${config.sab.apiKey ? 'found' : 'MISSING'})  indexer key: ${config.omg.apiKey ? 'set' : 'MISSING'}`);
-  console.log(`Library dirs: ${config.mediaDirs.join(', ')}`);
+  const urls = admin.lanUrls();
+  console.log(`${APP_NAME} server ${VERSION} on port ${config.port}`);
+  console.log(`Setup page: ${urls[0] || `http://localhost:${config.port}`}  (also http://localhost:${config.port})`);
+  console.log(`TV pairing code: ${config.pairingCode}`);
+  const missing = [!config.indexers.length && 'indexer', !config.nntp.host && 'Usenet provider', !config.tmdbKey && 'TMDB key', !config.ffmpeg && 'ffmpeg'].filter(Boolean);
+  if (missing.length) console.log(`Still to set up: ${missing.join(', ')}`);
+  console.log(`Settings: ${config.settingsFile}`);
 });
 
 // LAN discovery: the TV broadcasts "OMGTV?" and we answer with our port.
 const udp = dgram.createSocket({ type: 'udp4', reuseAddr: true });
 udp.on('message', (msg, rinfo) => {
   if (msg.toString().trim() !== 'OMGTV?') return;
-  const reply = Buffer.from(JSON.stringify({ app: 'omgtv', name: os.hostname(), port: config.port }));
+  const reply = Buffer.from(JSON.stringify({ app: 'omgtv', product: APP_NAME, name: os.hostname(), port: config.port, version: VERSION }));
   udp.send(reply, rinfo.port, rinfo.address);
 });
 udp.on('error', (e) => console.warn('discovery disabled:', e.message));

@@ -1,14 +1,21 @@
 {
-  "name": "omg-tv-server",
-  "version": "0.1.0",
+  "name": "wtflicks-server",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
-    "start": "node src/index.js",
-    "dev": "node --watch src/index.js"
+    "start": "node src/main.js",
+    "dev": "node --watch src/main.js",
+    "build": "node build/build.mjs"
   },
   "dependencies": {
     "fast-xml-parser": "^4.5.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.4",
+    "postject": "^1.0.0-alpha.6"
   }
 }
