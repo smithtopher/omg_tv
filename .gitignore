@@ -4,6 +4,7 @@ data/
 cache/
 .gradle/
 build/
+!server/build/
 local.properties
 *.apk
 .idea/
