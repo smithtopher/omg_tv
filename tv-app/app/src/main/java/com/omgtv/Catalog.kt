@@ -2,6 +2,11 @@
 
 package com.omgtv
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -10,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -35,11 +41,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.tv.material3.Button
+import androidx.tv.material3.ClickableSurfaceDefaults
+import androidx.tv.material3.Surface
 import androidx.tv.material3.ExperimentalTvMaterial3Api
 import androidx.tv.material3.MaterialTheme
 import androidx.tv.material3.OutlinedButton
@@ -190,29 +201,103 @@ private fun PosterGridOf(items: List<Meta>?, key: String, header: @Composable ()
 
 // ---------- Search ----------
 
+private val KEYS = ("abcdefghijklmnopqrstuvwxyz1234567890").map { it.toString() }
+private const val KEY_COLS = 6
+
+/**
+ * Netflix-style search: results on the left, an on-screen keyboard on the right. Results update as
+ * you type (after a short pause), so there's no system keyboard or Search button to deal with.
+ */
 @Composable
 fun CatalogSearchScreen() {
     val nav = LocalNav.current
-    var submitted by remember { mutableStateOf(nav.query) }
-    val (items, error, loading) = rememberCached("search:${submitted.lowercase()}") {
-        if (submitted.isBlank()) emptyList() else Api.catalogSearch(submitted)
+    // What we actually searched for: trails nav.query by a beat so each key press doesn't hit the server.
+    var term by remember { mutableStateOf(nav.query.trim()) }
+    LaunchedEffect(nav.query) {
+        if (nav.query.trim() != term) { delay(350); term = nav.query.trim() }
     }
-    PosterGridOf(items, "search:$submitted", header = {
-        Column {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                TvTextField(nav.query, { nav.query = it }, "Search films and TV…", Modifier.width(560.dp), onDone = { submitted = nav.query.trim() })
-                Button(onClick = { submitted = nav.query.trim() }) { Text("Search") }
+    val cacheKey = if (term.isBlank()) "list:movie:trending" else "search:${term.lowercase()}"
+    // Keep the previous results on screen while the next ones load, so typing doesn't flash.
+    var items by remember { mutableStateOf(Api.peek<List<Meta>>(cacheKey)) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    LaunchedEffect(cacheKey) {
+        Api.peek<List<Meta>>(cacheKey)?.let { items = it; error = null; return@LaunchedEffect }
+        loading = true
+        try {
+            items = if (term.isBlank()) Api.catalogList("movie", "trending") else Api.catalogSearch(term)
+            error = null
+        } catch (e: Exception) { error = e.message ?: e.toString() }
+        loading = false
+    }
+    // Coming down from the tab row lands on the keyboard (not whichever poster happens to be closest).
+    val firstKey = remember { FocusRequester() }
+
+    Row(Modifier.fillMaxSize().focusRestorer(firstKey), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+        Column(Modifier.weight(1f)) {
+            val heading = when {
+                term.isBlank() -> "Popular right now"
+                error != null -> "Search failed: $error"
+                loading && items == null -> "Searching…"
+                items?.isEmpty() == true && !loading -> "Nothing found for “$term”"
+                else -> "Results for “$term”"
             }
-            val status = when {
-                submitted.isBlank() -> null
-                loading -> "Searching…"
-                error != null -> error
-                items.isNullOrEmpty() -> "No results"
-                else -> null
+            Text(heading, style = MaterialTheme.typography.titleMedium, color = Muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 12.dp, bottom = 8.dp))
+            val gridKey = "search:$term"
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(150.dp), state = nav.grid(gridKey),
+                horizontalArrangement = Arrangement.spacedBy(20.dp), verticalArrangement = Arrangement.spacedBy(20.dp),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 48.dp),
+            ) {
+                items(items ?: emptyList(), key = { "${it.type}:${it.tmdbId}" }) { m -> CatalogPoster(m, "$gridKey:${m.type}:${m.tmdbId}") }
             }
-            status?.let { Text(it, modifier = Modifier.padding(top = 12.dp)) }
+            if (items != null && nav.returnKey != null) RestoreFocus()
         }
-    })
+        SearchKeyboard(nav.query, { nav.query = it }, firstKey, Modifier.width(330.dp))
+    }
+}
+
+@Composable
+private fun SearchKeyboard(query: String, onChange: (String) -> Unit, firstKey: FocusRequester, modifier: Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(
+            Modifier.fillMaxWidth().height(52.dp).background(Color(0xFF1C1C22), RoundedCornerShape(8.dp)).padding(horizontal = 14.dp),
+            contentAlignment = Alignment.CenterStart,
+        ) {
+            if (query.isEmpty()) Text("Search films and TV", color = Color(0xFF777777), fontSize = 20.sp)
+            else Text(query + "▏", color = Color.White, fontSize = 20.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 6.dp)) {
+            KeyButton("Space", Modifier.weight(1f)) { if (query.isNotEmpty() && !query.endsWith(" ")) onChange("$query ") }
+            KeyButton("⌫", Modifier.weight(1f)) { onChange(query.dropLast(1)) }
+            KeyButton("Clear", Modifier.weight(1f)) { onChange("") }
+        }
+        KEYS.chunked(KEY_COLS).forEachIndexed { r, row ->
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                row.forEachIndexed { c, k ->
+                    KeyButton(k, Modifier.weight(1f).then(if (r == 0 && c == 0) Modifier.focusRequester(firstKey) else Modifier)) { onChange(query + k) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun KeyButton(label: String, modifier: Modifier, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier.height(46.dp),
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(6.dp)),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = Color(0x33FFFFFF), contentColor = Color.White,
+            focusedContainerColor = Color.White, focusedContentColor = Color.Black,
+        ),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.08f),
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text(label, fontSize = if (label.length == 1) 20.sp else 15.sp)
+        }
+    }
 }
 
 // ---------- Details ----------
@@ -267,6 +352,7 @@ private fun MovieDetails(m: Meta, resumeTick: Int) {
                 }
                 if (p != null) OutlinedButton(onClick = { play(req.copy(fromStart = true)) }) { Text("Play from start") }
                 OutlinedButton(onClick = { showReleases = !showReleases }) { Text(if (showReleases) "Hide releases" else "Choose release") }
+                d?.trailer?.let { TrailerButton(it) }
             }
             if (d?.progress?.watched == true) Text("✓ Watched", color = Accent, modifier = Modifier.padding(top = 8.dp))
             if (showReleases) ReleasesFor(req, Modifier.padding(top = 16.dp))
@@ -301,7 +387,10 @@ private fun ShowDetails(m: Meta, resumeTick: Int) {
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
                 Poster(m, 150)
-                Column(Modifier.width(900.dp)) { Facts(m, d) }
+                Column(Modifier.width(900.dp)) {
+                    Facts(m, d)
+                    d?.trailer?.let { Box(Modifier.padding(top = 14.dp)) { TrailerButton(it) } }
+                }
             }
         }
         if (d == null && error != null) item { Text("Can't load: $error") }
@@ -353,6 +442,30 @@ private fun ShowDetails(m: Meta, resumeTick: Int) {
             }
         }
     }
+}
+
+@Composable
+private fun TrailerButton(youtubeKey: String) {
+    val ctx = LocalContext.current
+    OutlinedButton(onClick = { playTrailer(ctx, youtubeKey) }) { Text("▶  Trailer") }
+}
+
+/**
+ * Trailers live on YouTube, so hand them to the YouTube app (Fire TV's, then Android TV's, then
+ * the phone one), falling back to whatever on the device opens YouTube links.
+ */
+private fun playTrailer(ctx: Context, key: String) {
+    val web = Uri.parse("https://www.youtube.com/watch?v=$key")
+    val attempts = listOf(
+        Intent(Intent.ACTION_VIEW, web).setPackage("com.amazon.firetv.youtube"),
+        Intent(Intent.ACTION_VIEW, web).setPackage("com.google.android.youtube.tv"),
+        Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube:$key")),
+        Intent(Intent.ACTION_VIEW, web),
+    )
+    for (i in attempts) {
+        try { ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); return } catch (_: ActivityNotFoundException) {}
+    }
+    Toast.makeText(ctx, "Install the YouTube app to watch trailers", Toast.LENGTH_LONG).show()
 }
 
 /** Release list for a title: OK streams that release, hold OK sends it to SABnzbd. */

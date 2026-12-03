@@ -28,7 +28,7 @@ data class CatalogRow(val title: String, val items: List<Meta>)
 data class SeasonInfo(val number: Int, val name: String, val episodes: Int, val poster: String?)
 data class Details(
     val meta: Meta, val genres: List<String>, val runtime: Int?, val tagline: String,
-    val seasons: List<SeasonInfo>, val progress: WatchProgress?,
+    val seasons: List<SeasonInfo>, val progress: WatchProgress?, val trailer: String? = null,
 )
 data class Episode(
     val season: Int, val episode: Int, val name: String, val overview: String, val still: String?,
@@ -180,7 +180,7 @@ object Api {
             meta(o)!!, o.optJSONArray("genres")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
             o.optIntOrNull("runtime"), o.optString("tagline"),
             o.optJSONArray("seasons")?.objects()?.map { SeasonInfo(it.getInt("number"), it.optString("name"), it.optInt("episodes"), it.optStr("poster")?.let(::abs)) } ?: emptyList(),
-            progress(o.optObj("progress")),
+            progress(o.optObj("progress")), o.optStr("trailer"),
         )
     }
 

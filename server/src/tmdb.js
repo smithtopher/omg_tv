@@ -166,10 +166,17 @@ export async function searchCatalog(q) {
   });
 }
 
+/** Best YouTube trailer key: official trailers first, then any trailer, then teasers; English preferred. */
+function pickTrailer(videos = []) {
+  const score = (v) => ({ Trailer: 4, Teaser: 2 }[v.type] || 0) + (v.official ? 1 : 0) + (v.iso_639_1 === 'en' ? 0.5 : 0);
+  const best = videos.filter((v) => v.site === 'YouTube' && v.key && score(v) >= 2).sort((a, b) => score(b) - score(a))[0];
+  return best ? best.key : null;
+}
+
 export async function details(type, id) {
   need();
   return fresh(`details:${type}:${id}`, 6 * 3600_000, async () => {
-    const r = await get(`/${type}/${id}`, { append_to_response: 'external_ids' });
+    const r = await get(`/${type}/${id}`, { append_to_response: 'external_ids,videos' });
     if (!r) throw Object.assign(new Error('not found on TMDB'), { status: 404 });
     const d = {
       ...shape(r, type),
@@ -178,6 +185,7 @@ export async function details(type, id) {
       tagline: r.tagline || '',
       imdbId: r.external_ids?.imdb_id || r.imdb_id || null,
       tvdbId: r.external_ids?.tvdb_id || null,
+      trailer: pickTrailer(r.videos?.results),
     };
     if (type === 'tv') {
       d.seasons = (r.seasons || [])
