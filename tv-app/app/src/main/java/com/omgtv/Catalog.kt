@@ -41,7 +41,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -203,6 +202,7 @@ private fun PosterGridOf(items: List<Meta>?, key: String, header: @Composable ()
 
 private val KEYS = ("abcdefghijklmnopqrstuvwxyz1234567890").map { it.toString() }
 private const val KEY_COLS = 6
+const val SEARCH_KEYBOARD = "search:keyboard"
 
 /**
  * Netflix-style search: results on the left, an on-screen keyboard on the right. Results update as
@@ -230,10 +230,10 @@ fun CatalogSearchScreen() {
         } catch (e: Exception) { error = e.message ?: e.toString() }
         loading = false
     }
-    // Coming down from the tab row lands on the keyboard (not whichever poster happens to be closest).
-    val firstKey = remember { FocusRequester() }
+    // The tab row sends Down here, so it lands on the keyboard rather than whichever poster is closest.
+    val firstKey = nav.requester(SEARCH_KEYBOARD)
 
-    Row(Modifier.fillMaxSize().focusRestorer(firstKey), horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+    Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
         Column(Modifier.weight(1f)) {
             val heading = when {
                 term.isBlank() -> "Popular right now"
@@ -253,7 +253,7 @@ fun CatalogSearchScreen() {
             }
             if (items != null && nav.returnKey != null) RestoreFocus()
         }
-        SearchKeyboard(nav.query, { nav.query = it }, firstKey, Modifier.width(330.dp))
+        SearchKeyboard(nav.query, { nav.query = it }, firstKey, Modifier.width(300.dp))
     }
 }
 

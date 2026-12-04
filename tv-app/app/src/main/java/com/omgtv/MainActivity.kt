@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.layout.ContentScale
 import coil.compose.AsyncImage
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.Color
@@ -119,9 +120,11 @@ fun App(resumeTick: Int, onPlay: (Media) -> Unit) {
             false
         },
     ) {
+        // Search's keyboard sits on the right; without this, Down from a tab would land on a poster.
+        val tabDown = Modifier.focusProperties { if (TABS[tab] == "Search" && nav.detail == null) down = nav.requester(SEARCH_KEYBOARD) }
         TabRow(selectedTabIndex = tab, modifier = Modifier.padding(bottom = 16.dp)) {
             TABS.forEachIndexed { i, label ->
-                Tab(selected = tab == i, modifier = if (tab == i) Modifier.focusRequester(tabFocus) else Modifier, onFocus = { if (userMovingAlongTabs() && tab != i) { tab = i; show = null; nav.detail = null; nav.returnKey = null } }, onClick = { tab = i; show = null; nav.detail = null; nav.returnKey = null }) {
+                Tab(selected = tab == i, modifier = tabDown.then(if (tab == i) Modifier.focusRequester(tabFocus) else Modifier), onFocus = { if (userMovingAlongTabs() && tab != i) { tab = i; show = null; nav.detail = null; nav.returnKey = null } }, onClick = { tab = i; show = null; nav.detail = null; nav.returnKey = null }) {
                     Text(label, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium)
                 }
             }
