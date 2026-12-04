@@ -155,7 +155,8 @@ export async function start({ mediaId, file, start = 0, decision, caps, clientId
   console.log(`[hls ${id}] ffmpeg ${args.map((a) => (/\s/.test(a) ? `"${a}"` : a)).join(' ').replace(/token=[^\s&"]+/g, 'token=***')}`);
 
   const proc = spawn(config.ffmpeg, args, { stdio: ['ignore', 'ignore', 'pipe'] });
-  const session = { id, mediaId, clientId, dir, proc, start, stderr: '', exited: false, error: null, lastSeen: Date.now() };
+  const mode = !decision.copyVideo ? 'video converted' : decision.copyAudio ? 'repackaged' : 'sound converted';
+  const session = { id, mediaId, clientId, mode, dir, proc, start, stderr: '', exited: false, error: null, lastSeen: Date.now() };
   proc.stderr.on('data', (d) => (session.stderr = (session.stderr + d).slice(-4000)));
   proc.on('exit', (code) => {
     session.exited = true;
@@ -186,6 +187,13 @@ export function filePath(id, name) {
   s.lastSeen = Date.now();
   return path.join(s.dir, name);
 }
+
+/** What a session is playing and how, for activity tracking. */
+export function info(id) {
+  const s = sessions.get(id);
+  return s ? { mediaId: s.mediaId, mode: s.mode } : null;
+}
+export const count = () => sessions.size;
 
 export function stopAll() {
   for (const id of [...sessions.keys()]) stop(id);

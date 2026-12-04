@@ -20,6 +20,7 @@ import * as sab from './sab.js';
 import * as hls from './transcode.js';
 import { recent, LOG_FILE } from './log.js';
 import { clientIp, isHttps, adminAllowed, deviceName } from './net.js';
+import * as activity from './activity.js';
 
 /* global __ADMIN_HTML__, __WATCH_HTML__, __HLS_JS__ */
 // Packaged builds embed these at build time; from source they're read from disk.
@@ -315,6 +316,8 @@ export async function handle(req, res, url) {
     if (route === 'watch-token' && req.method === 'POST') {
       return json(res, 200, { token: addDevice(`${deviceName(req)} (setup sign-in)`, ip), name: os.hostname() }), true;
     }
+    if (route === 'activity' && req.method === 'GET') return json(res, 200, activity.snapshot()), true;
+    if (route === 'history' && req.method === 'DELETE') { activity.clearHistory(); return json(res, 200, { ok: true }), true; }
     if (route === 'logs' && req.method === 'GET') return json(res, 200, { lines: recent() }), true;
     if (route === 'import-sab' && req.method === 'POST') {
       const found = readSabnzbd();

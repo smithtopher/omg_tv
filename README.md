@@ -114,6 +114,11 @@ server: Apple VideoToolbox, NVIDIA NVENC, Intel Quick Sync, AMD AMF, VA-API, or 
   (including Tailscale). Anywhere else gets "only available on the server's own network".
 - Each TV or browser gets its own key when it pairs. The setup page lists them under **Paired
   devices**, where you can remove one; **Unpair all TVs** removes them all.
+- **Now playing** on the setup page shows who is watching what, from where (approximate city, looked
+  up on the server in DB-IP's free database, downloaded monthly; no address is sent anywhere), how
+  it's being played, the bitrate, and how busy the server is. A history of plays is kept for 30 days
+  in `history.jsonl` in the settings folder; **Clear history** deletes it. `GEOIP=off` skips the
+  location database (a ~60 MB download).
 - After 20 wrong pairing codes in total, pairing stops working until you click **New code**, so the
   6-digit code can't be guessed.
 - On a home network, don't forward the server's port to the internet. To watch from elsewhere,

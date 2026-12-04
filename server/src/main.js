@@ -18,7 +18,8 @@ Environment:
   DISCOVERY=off     don't answer TVs looking for a server on the local network
   TRUST_PROXY=…     comma-separated proxy addresses to believe X-Forwarded-For from
                     (loopback is always trusted)
-  ADMIN_FROM=any    serve the setup page to any address, not only the local network`);
+  ADMIN_FROM=any    serve the setup page to any address, not only the local network
+  GEOIP=off         don't download the location database used by "Now playing"`);
   process.exit(0);
 } else {
   import('./index.js');

@@ -46,7 +46,14 @@
   .check { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--fg); font-size: 14px }
   .check input { width: auto }
   .pair { display: flex; gap: 24px; align-items: center; flex-wrap: wrap }
-  .devices { border-collapse: collapse; width: 100% }
+  .devices, .act { border-collapse: collapse; width: 100% }
+  .act td { padding: 8px 10px 8px 0; vertical-align: top; border-top: 1px solid var(--line) }
+  .act .sub { color: var(--mute); font-size: 13px }
+  .act .bar { height: 4px; background: var(--line); border-radius: 2px; margin-top: 6px; max-width: 260px }
+  .act .bar i { display: block; height: 100%; background: var(--acc); border-radius: 2px }
+  .pill { font-size: 12px; border-radius: 999px; padding: 1px 8px; border: 1px solid var(--line); white-space: nowrap }
+  .pill.playing { color: var(--ok); border-color: var(--ok) }
+  .hist td { font-size: 13px; padding: 5px 10px 5px 0 }
   .devices td { padding: 6px 8px 6px 0; vertical-align: middle }
   .code { font: 700 44px/1 ui-monospace, Menlo, Consolas, monospace; letter-spacing: 8px; color: var(--acc);
           background: #0b0810; border: 1px dashed var(--acc); border-radius: 12px; padding: 14px 18px }
@@ -82,6 +89,18 @@
   </section>
 
   <div id="app" class="hide">
+    <section>
+      <h2>Now playing</h2>
+      <p class="muted" id="sys"></p>
+      <table class="act"><tbody id="active"></tbody></table>
+      <details id="histBox" style="margin-top:12px">
+        <summary id="histSum">History (last 30 days)</summary>
+        <table class="act hist"><tbody id="history"></tbody></table>
+        <div class="actions"><button id="clearHist">Clear history</button></div>
+      </details>
+      <p class="muted" style="margin-bottom:0">Locations are approximate, looked up on this server with <a href="https://db-ip.com" target="_blank" rel="noopener">IP Geolocation by DB-IP</a>.</p>
+    </section>
+
     <section>
       <h2><span class="tick" id="t-pair">✓</span>Pair your TV</h2>
       <div class="pair">
@@ -252,7 +271,7 @@ async function start() {
   $('app').classList.remove('hide');
   $('logout').classList.remove('hide');
   $('watchLink').classList.remove('hide');
-  await Promise.all([loadSettings(), loadStatus()]);
+  await Promise.all([loadSettings(), loadStatus(), loadActivity()]);
 }
 
 const keyPlaceholder = (set, hint) => (set ? `saved ${hint || ''} (leave blank to keep)` : '');
@@ -408,6 +427,51 @@ async function loadDevices() {
   if (!rows.length) rows.push(Object.assign(document.createElement('tr'), { innerHTML: '<td class="muted">None yet.</td>' }));
   $('devices').replaceChildren(...rows);
 }
+
+// ---- now playing ----
+const fmtDur = (s) => { s = Math.max(0, Math.round(s || 0)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); return h ? `${h} h ${String(m).padStart(2, '0')} min` : `${m} min`; };
+const fmtClock = (s) => { s = Math.max(0, Math.round(s || 0)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
+const fmtBytes = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round(b / 1e6) + ' MB');
+const fmtRate = (bps) => (bps >= 1e6 ? (bps / 1e6).toFixed(1) + ' Mbit/s' : bps > 0 ? Math.round(bps / 1e3) + ' kbit/s' : '—');
+const where = (x) => esc(x.location || 'Unknown location') + ` <span class="sub">${esc(x.ip || '')}</span>`;
+
+async function loadActivity() {
+  const a = await api('activity');
+  const s = a.system;
+  const playing = a.active.filter((x) => x.status === 'playing').length;
+  $('sys').textContent = [
+    `${playing} playing` + (a.active.length > playing ? `, ${a.active.length - playing} paused` : ''),
+    `Usenet connections ${s.usenet.busy}/${s.usenet.max} in use` + (s.usenet.waiting ? ` (${s.usenet.waiting} waiting)` : ''),
+    `CPU load ${s.load} on ${s.cpus} core${s.cpus > 1 ? 's' : ''}`,
+    `${fmtBytes(s.memory.free)} memory free`,
+    s.conversions ? `${s.conversions} conversion${s.conversions > 1 ? 's' : ''} running` : null,
+  ].filter(Boolean).join(' · ');
+  const rows = a.active.map((x) => {
+    const tr = document.createElement('tr');
+    const pct = x.duration ? Math.min(100, (100 * (x.position || 0)) / x.duration) : 0;
+    tr.innerHTML = `<td><b>${esc(x.title)}</b><div class="sub">${esc(x.release || '')}</div>`
+      + (x.duration ? `<div class="bar"><i style="width:${pct.toFixed(1)}%"></i></div><div class="sub">${fmtClock(x.position)} / ${fmtClock(x.duration)}</div>` : '')
+      + `</td><td>${esc(x.device)}<div class="sub">${where(x)}</div></td>`
+      + `<td><span class="pill ${x.status}">${x.status}</span><div class="sub">${esc(x.mode || '')}</div></td>`
+      + `<td class="sub">${fmtRate(x.bitrate)}<br>${fmtBytes(x.bytes)} sent<br>since ${new Date(x.start).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</td>`;
+    return tr;
+  });
+  if (!rows.length) rows.push(Object.assign(document.createElement('tr'), { innerHTML: '<td class="muted">Nobody is watching right now.</td>' }));
+  $('active').replaceChildren(...rows);
+
+  $('histSum').textContent = `History (last 30 days): ${a.history.length} play${a.history.length === 1 ? '' : 's'}`;
+  $('history').innerHTML = a.history.map((h) => `<tr><td class="sub">${esc(new Date(h.start).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))}</td>`
+    + `<td>${esc(h.title)}</td><td>${esc(h.device)}</td><td>${where(h)}</td>`
+    + `<td class="sub">watched ${fmtDur(h.watched)}${h.duration ? ` of ${fmtDur(h.duration)}` : ''}</td><td class="sub">${esc(h.mode || '')} · ${fmtBytes(h.bytes)}</td></tr>`).join('');
+}
+setInterval(() => {
+  if (!document.hidden && !$('app').classList.contains('hide')) loadActivity().catch(() => {});
+}, 5000);
+$('clearHist').onclick = (e) => busy(e.target, async () => {
+  if (!confirm('Delete the whole viewing history?')) return;
+  await api('history', { method: 'DELETE' });
+  await loadActivity();
+});
 
 async function loadLogs() { $('logs').textContent = (await api('logs')).lines.join('\n'); $('logs').scrollTop = 1e9; }
 $('logsBox').ontoggle = () => { if ($('logsBox').open) loadLogs(); };

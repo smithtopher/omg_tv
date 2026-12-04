@@ -107,6 +107,9 @@ function maxConns() {
   return Math.max(1, Math.min(config.nntp.connections, 30));
 }
 
+/** Connections in use, open and allowed, for the setup page's "Now playing" panel. */
+export const poolStats = () => ({ busy: open - idle.length, open, max: maxConns(), waiting: queue.length });
+
 function noServer() {
   return Object.assign(new Error('No Usenet provider is set up yet. Add one on the server\'s setup page.'), { status: 503 });
 }

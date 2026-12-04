@@ -15,6 +15,8 @@ import { IMG } from './tmdb.js';
 import * as streams from './streams.js';
 import * as releases from './releases.js';
 import { clientIp } from './net.js';
+import * as activity from './activity.js';
+import * as geoip from './geoip.js';
 
 const DISCOVERY_PORT = 32515;
 // HOST=127.0.0.1 when a reverse proxy on this machine is the only way in (see the README).
@@ -221,9 +223,10 @@ route('DELETE', '/api/hls/(\\w+)', async ({ m }) => {
   return { ok: true };
 });
 
-route('POST', '/api/media/(\\w+)/progress', async ({ m, body }) => {
+route('POST', '/api/media/(\\w+)/progress', async ({ m, body, req }) => {
   const position = Number(body.position || 0);
   const duration = Number(body.duration || 0);
+  activity.progress(req, m[1], position, duration);
   const watched = duration > 0 && position / duration > 0.92;
   // Streams save under their title, not the release, so any release resumes where you left off.
   const key = streams.get(m[1])?.progressId || m[1];
@@ -311,19 +314,26 @@ const server = http.createServer(async (req, res) => {
   if ((p.startsWith('/api/') || p.startsWith('/media/') || p.startsWith('/hls/'))) {
     const device = deviceForToken(req.headers['x-token'] || url.searchParams.get('token'));
     if (!device) return send(res, 401, { error: 'Not paired with this server', needsPairing: true });
-    admin.sawDevice(device, clientIp(req));
+    const ip = clientIp(req);
+    admin.sawDevice(device, ip);
+    // ffmpeg/ffprobe reading a source over loopback with the server key isn't a viewer.
+    const internal = device.legacy && /^(127\.|::1$)/.test(ip);
+    if (!internal) Object.assign(req, { device, clientIp: ip });
   }
 
   // Media bytes
   let m;
   if ((m = p.match(/^\/img\/(w\d+|original)\/([\w-]+\.(?:jpg|png))$/))) return serveImage(req, res, m[1], m[2]);
   if ((m = p.match(/^\/media\/(\w+)\/file(\.\w+)?$/))) {
+    if (req.method === 'GET') activity.request(req, res, m[1], 'direct play');
     const s = streams.get(m[1]);
     if (s) return serveSource(req, res, s.stream, MIME[`.${s.container}`] || 'application/octet-stream');
     const item = library.get(m[1]);
     return item ? serveFile(req, res, item.path) : send(res, 404, { error: 'not found' });
   }
   if ((m = p.match(/^\/hls\/(\w+)\/([\w.-]+)$/))) {
+    const info = hls.info(m[1]);
+    if (info) activity.request(req, res, info.mediaId, info.mode);
     const f = hls.filePath(m[1], m[2]);
     return f ? serveFile(req, res, f) : send(res, 404, { error: 'session gone' });
   }
@@ -376,7 +386,10 @@ if (process.env.DISCOVERY !== 'off' && !LOOPBACK_ONLY) {
   udp.bind(DISCOVERY_PORT);
 }
 
+geoip.refresh();
+
 const shutdown = () => {
+  activity.flush();
   hls.stopAll();
   process.exit(0);
 };
