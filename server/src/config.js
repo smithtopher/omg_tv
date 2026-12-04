@@ -127,6 +127,7 @@ function defaults() {
     adminPasswordHash: '',
     accessToken: crypto.randomBytes(24).toString('base64url'),
     pairingCode: randomCode(),
+    devices: [], // { id, name, ip, paired, tokenHash }: each paired TV or browser has its own token
   };
 }
 
@@ -276,7 +277,28 @@ export function saveSettings(patch) {
 }
 
 export const newPairingCode = () => saveSettings({ pairingCode: randomCode() });
-export const rotateAccessToken = () => saveSettings({ accessToken: crypto.randomBytes(24).toString('base64url'), pairingCode: randomCode() });
+// Unpair everything: new server key (still used by TVs paired before per-device tokens), no devices, new code.
+export const rotateAccessToken = () => saveSettings({ accessToken: crypto.randomBytes(24).toString('base64url'), pairingCode: randomCode(), devices: [] });
+
+// ---- paired devices ----------------------------------------------------------------------
+// We keep only a hash of each device's token, so the settings file can't be used to impersonate one.
+const tokenHash = (t) => crypto.createHash('sha256').update(String(t)).digest('base64url');
+
+export function addDevice(name, ip) {
+  const token = crypto.randomBytes(24).toString('base64url');
+  const device = { id: crypto.randomBytes(6).toString('hex'), name, ip, paired: Date.now(), tokenHash: tokenHash(token) };
+  saveSettings({ devices: [...(settings.devices || []), device] });
+  return token;
+}
+export const removeDevice = (id) => saveSettings({ devices: (settings.devices || []).filter((d) => d.id !== id) });
+
+/** The device a token belongs to, { legacy: true } for the shared server key, or null. */
+export function deviceForToken(token) {
+  if (!token) return null;
+  const h = tokenHash(token);
+  if (crypto.timingSafeEqual(Buffer.from(h), Buffer.from(tokenHash(settings.accessToken)))) return { legacy: true };
+  return (settings.devices || []).find((d) => d.tokenHash === h) || null;
+}
 
 // Admin password (scrypt)
 export function setAdminPassword(pw) {

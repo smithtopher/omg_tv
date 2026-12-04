@@ -46,6 +46,8 @@
   .check { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--fg); font-size: 14px }
   .check input { width: auto }
   .pair { display: flex; gap: 24px; align-items: center; flex-wrap: wrap }
+  .devices { border-collapse: collapse; width: 100% }
+  .devices td { padding: 6px 8px 6px 0; vertical-align: middle }
   .code { font: 700 44px/1 ui-monospace, Menlo, Consolas, monospace; letter-spacing: 8px; color: var(--acc);
           background: #0b0810; border: 1px dashed var(--acc); border-radius: 12px; padding: 14px 18px }
   ol { margin: 6px 0 0; padding-left: 20px; color: var(--mute) } ol b, ol code { color: var(--fg) }
@@ -95,6 +97,9 @@
         <button id="unpair">Unpair all TVs</button>
         <span class="msg" id="pairMsg"></span>
       </div>
+      <p style="margin:20px 0 6px"><b>Paired devices</b></p>
+      <table class="devices"><tbody id="devices"></tbody></table>
+      <p class="muted">TVs paired with an older version share one key and aren't listed; <b>Unpair all TVs</b> removes them.</p>
     </section>
 
     <section>
@@ -308,6 +313,8 @@ async function loadSettings() { fill(await api('settings')); }
 async function loadStatus() {
   const st = await api('status');
   $('code').textContent = st.pairingCode;
+  if (st.pairingLocked) say('pairMsg', 'Pairing is locked after too many wrong codes. Click New code.', false);
+  loadDevices().catch(() => {});
   $('url').textContent = st.urls[0] || `http://localhost:${st.port}`;
   $('ver').textContent = `${st.version} · ${st.hostname}`;
   const c = st.configured;
@@ -381,7 +388,26 @@ $('unpair').onclick = (e) => busy(e.target, async () => {
   const r = await api('unpair-all', { method: 'POST' });
   $('code').textContent = r.pairingCode;
   say('pairMsg', 'All TVs unpaired', true);
+  loadDevices().catch(() => {});
 });
+
+const ago = (t) => { const m = Math.round((Date.now() - t) / 60000); return m < 2 ? 'just now' : m < 120 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`; };
+async function loadDevices() {
+  const { devices } = await api('devices');
+  const rows = devices.map((d) => {
+    const tr = document.createElement('tr');
+    const seen = d.lastSeen ? `seen ${ago(d.lastSeen.at)} from ${d.lastSeen.ip}` : 'not seen since the server started';
+    tr.innerHTML = `<td><b>${esc(d.name)}</b></td><td class="muted">paired ${esc(new Date(d.paired).toLocaleDateString())} from ${esc(d.ip)} · ${esc(seen)}</td><td><button>Remove</button></td>`;
+    tr.querySelector('button').onclick = (e) => busy(e.target, async () => {
+      if (!confirm(`Remove ${d.name}? It will need a pairing code to connect again.`)) return;
+      await api('devices/' + d.id, { method: 'DELETE' });
+      await loadDevices();
+    });
+    return tr;
+  });
+  if (!rows.length) rows.push(Object.assign(document.createElement('tr'), { innerHTML: '<td class="muted">None yet.</td>' }));
+  $('devices').replaceChildren(...rows);
+}
 
 async function loadLogs() { $('logs').textContent = (await api('logs')).lines.join('\n'); $('logs').scrollTop = 1e9; }
 $('logsBox').ontoggle = () => { if ($('logsBox').open) loadLogs(); };

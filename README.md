@@ -110,9 +110,55 @@ server: Apple VideoToolbox, NVIDIA NVENC, Intel Quick Sync, AMD AMF, VA-API, or 
 - Your keys and passwords stay on the server, in a settings file only your user can read:
   `~/Library/Application Support/WTFlicks` (macOS), `%APPDATA%\WTFlicks` (Windows),
   `~/.config/wtflicks` (Linux). They're masked in the log.
-- The setup page needs the admin password. The TV needs the pairing code once; "Unpair all TVs"
-  on the setup page revokes every paired TV.
-- The server is meant for your home network. Don't forward its port to the internet.
+- The setup page needs the admin password, and is only shown to the server's own network
+  (including Tailscale). Anywhere else gets "only available on the server's own network".
+- Each TV or browser gets its own key when it pairs. The setup page lists them under **Paired
+  devices**, where you can remove one; **Unpair all TVs** removes them all.
+- After 20 wrong pairing codes in total, pairing stops working until you click **New code**, so the
+  6-digit code can't be guessed.
+- On a home network, don't forward the server's port to the internet. To watch from elsewhere,
+  use [Tailscale](https://tailscale.com) (there's a Fire TV app), or host it as below.
+
+## Hosting it on the internet
+
+To stream to TVs in other places, run the server on a VPS or home machine behind **HTTPS**. Plain
+HTTP would send each device's key over the internet unencrypted. [Caddy](https://caddyserver.com)
+gets a certificate by itself. You need a domain name (or a free one from DuckDNS) pointing at the
+server.
+
+1. Install WTFlicks with the Linux command above, and Caddy (`sudo apt install caddy`).
+2. Make WTFlicks listen only to Caddy:
+   ```sh
+   systemctl --user edit wtflicks
+   ```
+   and add:
+   ```ini
+   [Service]
+   Environment=HOST=127.0.0.1
+   ```
+   then `systemctl --user restart wtflicks`. (This also turns off LAN discovery.)
+3. `/etc/caddy/Caddyfile`:
+   ```
+   tv.example.com {
+       reverse_proxy 127.0.0.1:32500
+       log {
+           output discard
+       }
+   }
+   ```
+   then `sudo systemctl reload caddy`. Discarding the access log keeps device keys out of it
+   (video URLs carry the key).
+4. Firewall: allow only SSH, 80 and 443 (`sudo ufw allow OpenSSH && sudo ufw allow 80,443/tcp && sudo ufw enable`).
+5. Open the setup page through an SSH tunnel. It isn't served to the internet:
+   `ssh -L 32500:127.0.0.1:32500 you@server`, then visit `http://localhost:32500`.
+6. On each TV, type `https://tv.example.com` as the server address, then the pairing code. In a
+   browser, open `https://tv.example.com/watch`.
+
+Settings for unusual setups:
+- `TRUST_PROXY=172.17.0.1`: the proxy isn't on this machine's loopback (e.g. Caddy in Docker).
+  The server believes `X-Forwarded-For` only from loopback and these addresses.
+- `ADMIN_FROM=any`: serve the setup page to the internet as well. Not recommended.
+- `DISCOVERY=off`: don't answer LAN discovery even when listening on all addresses.
 
 ## Troubleshooting
 

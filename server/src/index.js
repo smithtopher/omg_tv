@@ -1,5 +1,5 @@
 import './log.js'; // first: captures console output for the setup page
-import { config, VERSION, APP_NAME } from './config.js';
+import { config, VERSION, APP_NAME, deviceForToken } from './config.js';
 import * as admin from './admin.js';
 import http from 'node:http';
 import fs from 'node:fs';
@@ -14,8 +14,12 @@ import * as tmdb from './tmdb.js';
 import { IMG } from './tmdb.js';
 import * as streams from './streams.js';
 import * as releases from './releases.js';
+import { clientIp } from './net.js';
 
 const DISCOVERY_PORT = 32515;
+// HOST=127.0.0.1 when a reverse proxy on this machine is the only way in (see the README).
+const HOST = process.env.HOST || '0.0.0.0';
+const LOOPBACK_ONLY = /^(127\.|::1$|localhost$)/.test(HOST);
 const MIME = {
   '.mkv': 'video/x-matroska', '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.webm': 'video/webm',
   '.avi': 'video/x-msvideo', '.mov': 'video/quicktime', '.ts': 'video/mp2t', '.m2ts': 'video/mp2t',
@@ -42,7 +46,10 @@ const send = (res, status, body) => {
 
 async function readJson(req) {
   let s = '';
-  for await (const chunk of req) s += chunk;
+  for await (const chunk of req) {
+    s += chunk;
+    if (s.length > 1e6) throw Object.assign(new Error('body too large'), { status: 413 });
+  }
   return s ? JSON.parse(s) : {};
 }
 
@@ -302,8 +309,9 @@ const server = http.createServer(async (req, res) => {
 
   // Everything the TV uses needs the token it got when pairing.
   if ((p.startsWith('/api/') || p.startsWith('/media/') || p.startsWith('/hls/'))) {
-    const token = req.headers['x-token'] || url.searchParams.get('token');
-    if (token !== config.accessToken) return send(res, 401, { error: 'Not paired with this server', needsPairing: true });
+    const device = deviceForToken(req.headers['x-token'] || url.searchParams.get('token'));
+    if (!device) return send(res, 401, { error: 'Not paired with this server', needsPairing: true });
+    admin.sawDevice(device, clientIp(req));
   }
 
   // Media bytes
@@ -345,7 +353,7 @@ server.on('error', (e) => {
   process.exit(1);
 });
 
-server.listen(config.port, '0.0.0.0', () => {
+server.listen(config.port, HOST, () => {
   const urls = admin.lanUrls();
   console.log(`${APP_NAME} server ${VERSION} on port ${config.port}`);
   console.log(`Setup page: ${urls[0] || `http://localhost:${config.port}`}  (also http://localhost:${config.port})`);
@@ -355,15 +363,18 @@ server.listen(config.port, '0.0.0.0', () => {
   console.log(`Settings: ${config.settingsFile}`);
 });
 
-// LAN discovery: the TV broadcasts "OMGTV?" and we answer with our port.
-const udp = dgram.createSocket({ type: 'udp4', reuseAddr: true });
-udp.on('message', (msg, rinfo) => {
-  if (msg.toString().trim() !== 'OMGTV?') return;
-  const reply = Buffer.from(JSON.stringify({ app: 'omgtv', product: APP_NAME, name: os.hostname(), port: config.port, version: VERSION }));
-  udp.send(reply, rinfo.port, rinfo.address);
-});
-udp.on('error', (e) => console.warn('discovery disabled:', e.message));
-udp.bind(DISCOVERY_PORT);
+// LAN discovery: the TV broadcasts "OMGTV?" and we answer with our port. Pointless (and only
+// advertises us) on an internet server: off with DISCOVERY=off, or when only listening on loopback.
+if (process.env.DISCOVERY !== 'off' && !LOOPBACK_ONLY) {
+  const udp = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+  udp.on('message', (msg, rinfo) => {
+    if (msg.toString().trim() !== 'OMGTV?') return;
+    const reply = Buffer.from(JSON.stringify({ app: 'omgtv', product: APP_NAME, name: os.hostname(), port: config.port, version: VERSION }));
+    udp.send(reply, rinfo.port, rinfo.address);
+  });
+  udp.on('error', (e) => console.warn('discovery disabled:', e.message));
+  udp.bind(DISCOVERY_PORT);
+}
 
 const shutdown = () => {
   hls.stopAll();
