@@ -15,8 +15,14 @@ const nzbCache = new Map(); // release id -> xml
 export const titleKey = ({ type, tmdbId, season, episode }) =>
   type === 'tv' ? `tv:${tmdbId}:${season}:${episode}` : `movie:${tmdbId}`;
 
+const hashId = (key) => 'c' + crypto.createHash('sha1').update(key).digest('hex').slice(0, 15);
+
 /** Stable id per title/episode, so resume points survive switching releases or restarting. */
-export const idFor = (t) => 'c' + crypto.createHash('sha1').update(titleKey(t)).digest('hex').slice(0, 15);
+export const idFor = (t) => hashId(titleKey(t));
+
+/** Id of one opened release of a title. Two devices can play the same title from different
+ *  releases (each ranks releases by what it can play), so each release needs its own media URL. */
+const streamIdFor = (t, releaseId) => hashId(`${titleKey(t)}|${releaseId}`);
 
 export function get(id) {
   return items.get(id);
@@ -48,15 +54,17 @@ export async function prepare(releaseId, title) {
   const t0 = Date.now();
   const xml = await fetchNzb(rel);
   const opened = await ns.open(xml, { season: title.season, episode: title.episode });
-  const id = idFor(title);
+  const id = streamIdFor(title, rel.id);
+  const progressId = idFor(title);
   const meta = await tmdb.details(title.type, title.tmdbId).catch(() => null);
   const ep = title.type === 'tv' ? await tmdb.episode(title.tmdbId, title.season, title.episode).catch(() => null) : null;
   const name = title.type === 'tv'
     ? `${meta?.title || rel.parsed.title} · S${String(title.season).padStart(2, '0')}E${String(title.episode).padStart(2, '0')}${ep?.name ? ` · ${ep.name}` : ''}`
     : `${meta?.title || rel.parsed.title}${meta?.year ? ` (${meta.year})` : ''}`;
-  const p = progress.get(id);
+  const p = progress.get(progressId);
   const item = {
     id,
+    progressId,
     stream: opened.source,
     path: internalUrl(id, opened.container),
     file: opened.name,

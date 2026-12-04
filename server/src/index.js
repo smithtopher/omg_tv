@@ -218,7 +218,9 @@ route('POST', '/api/media/(\\w+)/progress', async ({ m, body }) => {
   const position = Number(body.position || 0);
   const duration = Number(body.duration || 0);
   const watched = duration > 0 && position / duration > 0.92;
-  library.progress.set(m[1], { position: watched ? 0 : position, duration, watched, at: Date.now() });
+  // Streams save under their title, not the release, so any release resumes where you left off.
+  const key = streams.get(m[1])?.progressId || m[1];
+  library.progress.set(key, { position: watched ? 0 : position, duration, watched, at: Date.now() });
   return { ok: true, watched };
 });
 
