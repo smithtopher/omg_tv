@@ -101,7 +101,24 @@ class Conn {
 
 const idle = [];
 const queue = [];
+const live = new Set(); // every connection, busy or idle, so maintenance mode can drop them all
 let open = 0;
+let blocked = false; // maintenance mode: no connections at all
+
+const blockedError = () => Object.assign(new Error('The server is down for maintenance'), { status: 503, maintenance: true });
+
+/** Maintenance mode on: drop every connection now (including mid-download) and refuse new ones. */
+export function block() {
+  blocked = true;
+  for (const w of queue.splice(0)) w.reject(blockedError());
+  for (const c of live) c.fail(blockedError());
+  live.clear();
+  open -= idle.length;
+  idle.length = 0;
+}
+export function unblock() {
+  blocked = false;
+}
 
 function maxConns() {
   return Math.max(1, Math.min(config.nntp.connections, 30));
@@ -115,6 +132,7 @@ function noServer() {
 }
 
 async function acquire() {
+  if (blocked) throw blockedError();
   if (!config.nntp.host) throw noServer();
   while (idle.length) {
     const c = idle.pop();
@@ -124,11 +142,13 @@ async function acquire() {
   if (open < maxConns()) {
     open++;
     const c = new Conn(config.nntp);
+    live.add(c);
     try {
       await c.open();
       return c;
     } catch (e) {
       open--;
+      live.delete(c);
       c.fail(e);
       throw e;
     }
@@ -137,7 +157,9 @@ async function acquire() {
 }
 
 function release(c) {
+  if (blocked && !c.dead) c.fail(blockedError());
   if (c.dead) {
+    live.delete(c);
     open--;
     // Someone is waiting and we just lost a slot: let them open a fresh connection.
     const w = queue.shift();
@@ -161,6 +183,7 @@ async function withConn(fn) {
       lastErr = e;
       c.fail(e);
       release(c);
+      if (blocked) break;
     }
   }
   throw lastErr;
@@ -185,7 +208,7 @@ export async function stat(messageId) {
 }
 
 export function closeAll() {
-  for (const c of idle) c.fail(new Error('shutdown'));
+  for (const c of idle) { c.fail(new Error('shutdown')); live.delete(c); }
   open -= idle.length;
   idle.length = 0;
 }

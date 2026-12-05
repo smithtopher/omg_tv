@@ -119,6 +119,10 @@ server: Apple VideoToolbox, NVIDIA NVENC, Intel Quick Sync, AMD AMF, VA-API, or 
   it's being played, the bitrate, and how busy the server is. A history of plays is kept for 30 days
   in `history.jsonl` in the settings folder; **Clear history** deletes it. `GEOIP=off` skips the
   location database (a ~60 MB download).
+- **Maintenance mode** on the setup page takes the server offline, e.g. to have all your Usenet
+  connections for something else. It closes every Usenet connection at once (even mid-download)
+  and stops all streams. TVs and browsers show "Down for maintenance" with your optional note,
+  check every 15 seconds, and pick up where they were when you end it. It stays on across restarts.
 - After 20 wrong pairing codes in total, pairing stops working until you click **New code**, so the
   6-digit code can't be guessed.
 - On a home network, don't forward the server's port to the internet. To watch from elsewhere,

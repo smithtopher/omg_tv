@@ -48,6 +48,7 @@ class PlayerActivity : ComponentActivity() {
     private var triedHlsFallback = false
     private var progressJob: Job? = null
     private var osdJob: Job? = null
+    private var maintenanceJob: Job? = null
     private val clientId by lazy {
         getSharedPreferences("omgtv", MODE_PRIVATE).let { p ->
             p.getString("clientId", null) ?: UUID.randomUUID().toString().also { p.edit().putString("clientId", it).apply() }
@@ -130,6 +131,8 @@ class PlayerActivity : ComponentActivity() {
                 mediaId = item.id
                 status.text = "${item.name}\n\nStarting…\n${item.release}"
                 start(if (intent.getBooleanExtra("fromStart", false)) 0.0 else resumeFrom(item.position))
+            } catch (e: MaintenanceException) {
+                waitOutMaintenance(e.note) { openStream(name) }
             } catch (e: Exception) {
                 status.text = "Can't stream this one\n\n${e.message}\n\nHold OK on it to pick another release or download it."
                 delay(9000)
@@ -159,6 +162,8 @@ class PlayerActivity : ComponentActivity() {
                 player.playWhenReady = true
                 if (pi.mode == "hls") showOsd("Transcoding on server", 2500)
                 startProgressLoop()
+            } catch (e: MaintenanceException) {
+                waitOutMaintenance(e.note) { start(at, forceHls) }
             } catch (e: Exception) {
                 status.visibility = View.VISIBLE
                 status.text = "Playback failed\n\n${e.message}"
@@ -169,14 +174,45 @@ class PlayerActivity : ComponentActivity() {
     }
 
     private fun handleError(error: PlaybackException) {
-        // Device couldn't decode the direct stream after all (e.g. odd profile) -> ask the server to transcode.
-        if (info?.mode == "direct" && !triedHlsFallback) {
-            triedHlsFallback = true
-            showOsd("Switching to transcode…", 3000)
-            start(currentAbs(), forceHls = true)
-            return
+        if (maintenanceJob?.isActive == true) return
+        val at = currentAbs()
+        lifecycleScope.launch {
+            // The server may have gone into maintenance and cut the stream: wait that out instead.
+            val note = runCatching { Api.maintenanceNote() }.getOrNull()
+            if (note != null) return@launch waitOutMaintenance(note) { start(at) }
+            // Device couldn't decode the direct stream after all (e.g. odd profile) -> ask the server to transcode.
+            if (info?.mode == "direct" && !triedHlsFallback) {
+                triedHlsFallback = true
+                showOsd("Switching to transcode…", 3000)
+                start(at, forceHls = true)
+                return@launch
+            }
+            Toast.makeText(this@PlayerActivity, "Playback error: ${error.errorCodeName}", Toast.LENGTH_LONG).show()
         }
-        Toast.makeText(this, "Playback error: ${error.errorCodeName}", Toast.LENGTH_LONG).show()
+    }
+
+    /** Server is in maintenance: stop, say so, check every 15 s, then carry on with `resume`. */
+    private fun waitOutMaintenance(note: String, resume: () -> Unit) {
+        if (maintenanceJob?.isActive == true) return
+        player.stop()
+        progressJob?.cancel()
+        info = info?.copy(sessionId = null) // the server already stopped any conversion
+        fun show(n: String) {
+            status.visibility = View.VISIBLE
+            status.text = "Down for maintenance" + (if (n.isNotBlank()) "\n\n$n" else "") + "\n\nPlayback will carry on by itself as soon as it's back."
+        }
+        show(note)
+        maintenanceJob = lifecycleScope.launch {
+            while (true) {
+                delay(15_000)
+                val n = runCatching { Api.maintenanceNote() }.getOrElse { continue }
+                if (n == null) break
+                show(n)
+            }
+            Maintenance.end()
+            status.text = "Resuming…"
+            resume()
+        }
     }
 
     /** Absolute position in the file, in seconds. */
@@ -253,7 +289,11 @@ class PlayerActivity : ComponentActivity() {
         if (!::mediaId.isInitialized) return
         val pos = currentAbs()
         val dur = totalDuration()
-        if (dur > 0) lifecycleScope.launch { Api.progress(mediaId, pos, dur) }
+        if (dur > 0) lifecycleScope.launch {
+            if (Api.progress(mediaId, pos, dur) && maintenanceJob?.isActive != true) {
+                runCatching { Api.maintenanceNote() }.getOrNull()?.let { note -> waitOutMaintenance(note) { start(pos) } }
+            }
+        }
     }
 
     override fun onPause() {

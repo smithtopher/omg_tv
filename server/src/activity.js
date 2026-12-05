@@ -13,6 +13,7 @@ import * as streams from './streams.js';
 import * as library from './library.js';
 import * as hls from './transcode.js';
 import * as nntp from './nntp.js';
+import * as maintenance from './maintenance.js';
 
 const HISTORY = path.join(config.dataDir, 'history.jsonl');
 const KEEP_MS = 30 * 24 * 3600_000;
@@ -171,6 +172,7 @@ export function snapshot() {
       usenet: nntp.poolStats(),
       conversions: hls.count(),
       disk: hls.diskSpace(),
+      maintenance: !!maintenance.state(),
       uptime: Math.round(process.uptime()),
     },
   };

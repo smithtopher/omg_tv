@@ -17,8 +17,16 @@ import * as releases from './releases.js';
 import { clientIp } from './net.js';
 import * as activity from './activity.js';
 import * as geoip from './geoip.js';
+import * as maintenance from './maintenance.js';
 
 const DISCOVERY_PORT = 32515;
+
+// Video responses in flight, so maintenance mode can cut them off.
+const mediaResponses = new Set();
+maintenance.onStart(() => {
+  for (const res of mediaResponses) res.destroy();
+  mediaResponses.clear();
+});
 // HOST=127.0.0.1 when a reverse proxy on this machine is the only way in (see the README).
 const HOST = process.env.HOST || '0.0.0.0';
 const LOOPBACK_ONLY = /^(127\.|::1$|localhost$)/.test(HOST);
@@ -158,6 +166,7 @@ route('GET', '/api/status', async () => {
     name: os.hostname(), version: VERSION, sab: sabOk, sabEnabled: sab.enabled(),
     indexer: config.indexers.length > 0, usenet: !!config.nntp.host, tmdb: !!config.tmdbKey,
     setupUrl: admin.lanUrls()[0] || null,
+    maintenance: maintenance.state() ? maintenance.body() : null,
   };
 });
 
@@ -231,7 +240,8 @@ route('POST', '/api/media/(\\w+)/progress', async ({ m, body, req }) => {
   // Streams save under their title, not the release, so any release resumes where you left off.
   const key = streams.get(m[1])?.progressId || m[1];
   library.progress.set(key, { position: watched ? 0 : position, duration, watched, at: Date.now() });
-  return { ok: true, watched };
+  // Players save progress every ~10 s, so this doubles as their maintenance check.
+  return { ok: true, watched, maintenance: !!maintenance.state() };
 });
 
 // ---- catalog (TMDB) + streaming from Usenet --------------------------------
@@ -319,6 +329,11 @@ const server = http.createServer(async (req, res) => {
     // ffmpeg/ffprobe reading a source over loopback with the server key isn't a viewer.
     const internal = device.legacy && /^(127\.|::1$)/.test(ip);
     if (!internal) Object.assign(req, { device, clientIp: ip });
+    if (maintenance.state() && !maintenance.allowed(req.method, p)) return send(res, 503, maintenance.body());
+    if (p.startsWith('/media/') || p.startsWith('/hls/')) {
+      mediaResponses.add(res);
+      res.on('close', () => mediaResponses.delete(res));
+    }
   }
 
   // Media bytes
@@ -346,6 +361,8 @@ const server = http.createServer(async (req, res) => {
       const body = req.method === 'POST' ? await readJson(req) : {};
       return send(res, 200, await r.fn({ m: match, q: url.searchParams, body, req }));
     } catch (e) {
+      // Maintenance started while this was running (e.g. opening a release): say so, not "failed".
+      if (maintenance.state()) return send(res, 503, maintenance.body());
       console.error(`${req.method} ${p}:`, e.message);
       return send(res, e.status || 500, { error: e.message, ...(e.tried ? { tried: e.tried } : {}) });
     }

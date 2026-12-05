@@ -2,6 +2,10 @@ package com.omgtv
 
 import android.content.Context
 import android.media.MediaCodecList
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -63,7 +67,10 @@ data class HistoryItem(val id: String, val name: String, val status: String, val
 data class Downloads(val speed: String, val paused: Boolean, val queue: List<QueueItem>, val history: List<HistoryItem>)
 data class PlayInfo(val mode: String, val url: String, val start: Double, val duration: Double, val sessionId: String?)
 
-class ApiException(msg: String) : Exception(msg)
+open class ApiException(msg: String) : Exception(msg)
+
+/** The server is in maintenance mode (admin took it offline); `note` is the admin's optional message. */
+class MaintenanceException(val note: String) : ApiException("The server is down for maintenance")
 
 object Api {
     var baseUrl: String = ""
@@ -100,6 +107,11 @@ object Api {
         val text = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
         val json = runCatching { JSONObject(text) }.getOrElse { JSONObject() }
         if (code == 401 && json.optBoolean("needsPairing")) throw ApiException("Not paired with the server. Open Settings and enter the pairing code.")
+        if (code == 503 && json.optBoolean("maintenance")) {
+            val note = json.optString("message", "")
+            Maintenance.start(note)
+            throw MaintenanceException(note)
+        }
         if (code !in 200..299) throw ApiException(json.optString("error", "HTTP $code"))
         json
     }
@@ -255,9 +267,13 @@ object Api {
 
     suspend fun stopHls(sessionId: String) = runCatching { request("DELETE", "/api/hls/$sessionId") }
 
-    suspend fun progress(id: String, position: Double, duration: Double) = runCatching {
-        request("POST", "/api/media/$id/progress", JSONObject().put("position", position).put("duration", duration))
-    }
+    /** Save the position; true if the server says it has gone into maintenance. */
+    suspend fun progress(id: String, position: Double, duration: Double): Boolean = runCatching {
+        request("POST", "/api/media/$id/progress", JSONObject().put("position", position).put("duration", duration)).optBoolean("maintenance")
+    }.getOrDefault(false)
+
+    /** The admin's maintenance note ("" if none) while in maintenance, null when not. */
+    suspend fun maintenanceNote(): String? = status().optJSONObject("maintenance")?.optString("message", "")
 
     /** Broadcast on the LAN and wait for an omg-tv server to answer. */
     suspend fun discover(): String? = withContext(Dispatchers.IO) {
@@ -323,4 +339,21 @@ fun formatSize(bytes: Long): String = when {
 fun formatTime(seconds: Double): String {
     val s = seconds.toLong()
     return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, (s % 3600) / 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
+}
+
+/**
+ * Maintenance mode, as last heard from the server. Any API call that gets 503 { maintenance } sets
+ * it; the app shows a notice over everything and checks every 15 s, and `epoch` changes when it
+ * ends so screens reload.
+ */
+object Maintenance {
+    var on by mutableStateOf(false)
+        private set
+    var note by mutableStateOf("")
+        private set
+    var epoch by mutableIntStateOf(0)
+        private set
+
+    fun start(n: String) { note = n; on = true }
+    fun end() { if (on) { on = false; epoch++ } }
 }

@@ -21,6 +21,7 @@ import * as hls from './transcode.js';
 import { recent, LOG_FILE } from './log.js';
 import { clientIp, isHttps, adminAllowed, deviceName } from './net.js';
 import * as activity from './activity.js';
+import * as maintenance from './maintenance.js';
 
 /* global __ADMIN_HTML__, __WATCH_HTML__, __HLS_JS__ */
 // Packaged builds embed these at build time; from source they're read from disk.
@@ -170,6 +171,7 @@ async function status() {
     urls: lanUrls(),
     pairingCode: s.pairingCode,
     pairingLocked: pairingLocked(),
+    maintenance: maintenance.state(),
     configured: {
       indexer: config.indexers.length > 0,
       usenet: !!(config.nntp.host && config.nntp.username),
@@ -315,6 +317,11 @@ export async function handle(req, res, url) {
     // A browser signed in to this page can watch without typing the pairing code.
     if (route === 'watch-token' && req.method === 'POST') {
       return json(res, 200, { token: addDevice(`${deviceName(req)} (setup sign-in)`, ip), name: os.hostname() }), true;
+    }
+    if (route === 'maintenance' && req.method === 'POST') {
+      const b = await body(req);
+      maintenance.set(!!b.on, b.message);
+      return json(res, 200, { maintenance: maintenance.state() }), true;
     }
     if (route === 'activity' && req.method === 'GET') return json(res, 200, activity.snapshot()), true;
     if (route === 'history' && req.method === 'DELETE') { activity.clearHistory(); return json(res, 200, { ok: true }), true; }

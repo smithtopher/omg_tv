@@ -32,6 +32,11 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.text.style.TextAlign
+import kotlinx.coroutines.delay
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.ExperimentalTvMaterial3Api
@@ -129,7 +134,8 @@ fun App(resumeTick: Int, onPlay: (Media) -> Unit) {
                 }
             }
         }
-        Box(Modifier.fillMaxSize()) {
+        // Screens are rebuilt (and so reload) when maintenance ends.
+        key(Maintenance.epoch) { Box(Modifier.fillMaxSize()) {
             val detail = nav.detail
             if (detail != null) {
                 DetailsScreen(detail, resumeTick)
@@ -143,8 +149,27 @@ fun App(resumeTick: Int, onPlay: (Media) -> Unit) {
                 "Downloads" -> DownloadsScreen(onOpenLibrary = { tab = TABS.indexOf("Library") })
                 "Settings" -> SettingsScreen(onSaved = { tab = 0 })
             }
+        } }
+    }
+    if (Maintenance.on) MaintenanceNotice()
+    }
+    }
+}
+
+/** Covers the app while the server is in maintenance; checks every 15 s and gets out of the way after. */
+@Composable
+fun MaintenanceNotice() {
+    LaunchedEffect(Unit) {
+        while (Maintenance.on) {
+            delay(15_000)
+            runCatching { Api.maintenanceNote() }.onSuccess { if (it == null) Maintenance.end() else Maintenance.start(it) }
         }
     }
-    }
+    Box(Modifier.fillMaxSize().background(Bg.copy(alpha = 0.96f)), contentAlignment = Alignment.Center) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text("Down for maintenance", style = MaterialTheme.typography.headlineLarge)
+            if (Maintenance.note.isNotBlank()) Text(Maintenance.note, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+            Text("WTFlicks will carry on by itself as soon as it's back.", style = MaterialTheme.typography.bodyLarge, color = Color.White.copy(alpha = 0.7f))
+        }
     }
 }

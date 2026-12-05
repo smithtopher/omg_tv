@@ -54,6 +54,8 @@
   .pill { font-size: 12px; border-radius: 999px; padding: 1px 8px; border: 1px solid var(--line); white-space: nowrap }
   .pill.playing { color: var(--ok); border-color: var(--ok) }
   .hist td { font-size: 13px; padding: 5px 10px 5px 0 }
+  #maintBox.on { border-color: var(--bad) }
+  #maintBox.on h2 { color: var(--bad) }
   .devices td { padding: 6px 8px 6px 0; vertical-align: middle }
   .code { font: 700 44px/1 ui-monospace, Menlo, Consolas, monospace; letter-spacing: 8px; color: var(--acc);
           background: #0b0810; border: 1px dashed var(--acc); border-radius: 12px; padding: 14px 18px }
@@ -99,6 +101,14 @@
         <div class="actions"><button id="clearHist">Clear history</button></div>
       </details>
       <p class="muted" style="margin-bottom:0">Locations are approximate, looked up on this server with <a href="https://db-ip.com" target="_blank" rel="noopener">IP Geolocation by DB-IP</a>.</p>
+    </section>
+
+    <section id="maintBox">
+      <h2>Maintenance mode</h2>
+      <p class="muted" id="maintState"></p>
+      <label for="maintMsg">Note for viewers (optional)</label>
+      <input type="text" id="maintMsg" maxlength="300" placeholder="e.g. Back by 9pm">
+      <div class="actions"><button class="primary" id="maintBtn">Start maintenance</button><span class="msg" id="maintOut"></span></div>
     </section>
 
     <section>
@@ -332,6 +342,7 @@ async function loadSettings() { fill(await api('settings')); }
 async function loadStatus() {
   const st = await api('status');
   $('code').textContent = st.pairingCode;
+  showMaintenance(st.maintenance);
   if (st.pairingLocked) say('pairMsg', 'Pairing is locked after too many wrong codes. Click New code.', false);
   loadDevices().catch(() => {});
   $('url').textContent = st.urls[0] || `http://localhost:${st.port}`;
@@ -428,6 +439,28 @@ async function loadDevices() {
   $('devices').replaceChildren(...rows);
 }
 
+// ---- maintenance ----
+let MAINT = null;
+function showMaintenance(m) {
+  MAINT = m;
+  $('maintBox').classList.toggle('on', !!m);
+  $('maintState').textContent = m
+    ? `On since ${new Date(m.since).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}. No Usenet connections are open; players show a maintenance message and carry on by themselves when you end it.`
+    : 'Off. Starting it closes every Usenet connection at once and stops all streams, so the connections are free for something else. Players show a maintenance message and pick up where they were when you end it.';
+  if (m && document.activeElement !== $('maintMsg')) $('maintMsg').value = m.message || '';
+  $('maintBtn').textContent = m ? 'End maintenance' : 'Start maintenance';
+}
+$('maintBtn').onclick = (e) => busy(e.target, async () => {
+  const on = !MAINT;
+  if (on && !confirm('Start maintenance? Everyone watching will be stopped.')) return;
+  try {
+    const r = await api('maintenance', { method: 'POST', body: { on, message: $('maintMsg').value } });
+    showMaintenance(r.maintenance);
+    say('maintOut', on ? 'Maintenance started' : 'Maintenance ended', true);
+    loadActivity().catch(() => {});
+  } catch (err) { say('maintOut', err.message, false); }
+});
+
 // ---- now playing ----
 const fmtDur = (s) => { s = Math.max(0, Math.round(s || 0)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60); return h ? `${h} h ${String(m).padStart(2, '0')} min` : `${m} min`; };
 const fmtClock = (s) => { s = Math.max(0, Math.round(s || 0)); const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60; return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0'); };
@@ -439,7 +472,9 @@ async function loadActivity() {
   const a = await api('activity');
   const s = a.system;
   const playing = a.active.filter((x) => x.status === 'playing').length;
+  if (s.maintenance !== undefined && !!s.maintenance !== !!MAINT) loadStatus().catch(() => {});
   $('sys').textContent = [
+    s.maintenance ? 'MAINTENANCE MODE' : null,
     `${playing} playing` + (a.active.length > playing ? `, ${a.active.length - playing} paused` : ''),
     `Usenet connections ${s.usenet.busy}/${s.usenet.max} in use` + (s.usenet.waiting ? ` (${s.usenet.waiting} waiting)` : ''),
     `CPU load ${s.load} on ${s.cpus} core${s.cpus > 1 ? 's' : ''}`,

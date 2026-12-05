@@ -80,6 +80,9 @@
   @keyframes s { to { transform: rotate(360deg) } }
 
   /* ---- player ---- */
+  #maint { position: fixed; inset: 0; z-index: 30; background: rgba(13,10,20,.96); display: flex; align-items: center; justify-content: center; text-align: center; padding: 24px }
+  #maint h2 { margin: 0 0 10px; font-size: 28px }
+  #maint .note { font-size: 18px; margin: 14px 0 }
   #player { position: fixed; inset: 0; z-index: 20; background: #000; display: flex; align-items: center; justify-content: center }
   #player video { width: 100%; height: 100%; background: #000 }
   #player .status { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 30px; white-space: pre-line; font-size: 18px; color: #ddd; pointer-events: none }
@@ -110,6 +113,14 @@
   <span class="srv" id="srv"></span>
 </header>
 <main id="view"><div class="spin"></div></main>
+
+<div id="maint" class="hide" role="alert">
+  <div>
+    <h2>Down for maintenance</h2>
+    <p class="note" id="maintNote"></p>
+    <p class="muted">WTFlicks will carry on by itself as soon as it's back.</p>
+  </div>
+</div>
 
 <div id="player" class="hide">
   <video id="video" playsinline></video>
@@ -174,6 +185,7 @@ const CAPS = (() => {
 })();
 
 class NeedsPairing extends Error {}
+class Maintenance extends Error {}
 
 async function api(method, path, body, { timeout = 60000 } = {}) {
   if (!token) throw new NeedsPairing();
@@ -191,6 +203,7 @@ async function api(method, path, body, { timeout = 60000 } = {}) {
   } finally { clearTimeout(timer); }
   const j = await r.json().catch(() => ({}));
   if (r.status === 401 && j.needsPairing) { token = null; store.set('wtflicks.token', null); throw new NeedsPairing(); }
+  if (r.status === 503 && j.maintenance) { enterMaintenance(j); throw new Maintenance(j.error); }
   if (!r.ok) throw Object.assign(new Error(j.error || `HTTP ${r.status}`), { tried: j.tried });
   return j;
 }
@@ -445,6 +458,7 @@ async function playStream(req) {
     await start(at);
   } catch (e) {
     if (e instanceof NeedsPairing) { closePlayer(); return showPairing(); }
+    if (e instanceof Maintenance) { M.resume = () => playStream(req); return; }
     pstatus(`Can't stream this one\n\n${e.message}\n\nChoose another release under "Releases", or download it.`);
   }
 }
@@ -453,7 +467,7 @@ async function playMedia(item) {
   openPlayer(item.name, item.file);
   P.mediaId = item.id;
   pstatus(`${item.name}\n\nStarting…`);
-  try { await start(canResume(item) ? item.position : 0); } catch (e) { pstatus(`Playback failed\n\n${e.message}`); }
+  try { await start(canResume(item) ? item.position : 0); } catch (e) { if (!(e instanceof Maintenance)) pstatus(`Playback failed\n\n${e.message}`); }
 }
 
 function teardown() {
@@ -474,6 +488,7 @@ async function start(at, forceHls = false) {
   try {
     pi = await api('POST', `/api/media/${P.mediaId}/play?${CAPS}`, { start: at, clientId, forceHls }, { timeout: 120000 });
   } catch (e) {
+    if (e instanceof Maintenance) { M.resume ??= () => { P.info = null; P.triedHls = false; start(at); }; return; }
     if (seq === startSeq) pstatus(`Playback failed\n\n${e.message}`);
     return;
   }
@@ -493,9 +508,10 @@ async function start(at, forceHls = false) {
       // Event playlists look "live"; start at the beginning and never jump ahead to the live edge.
       P.hls = new Hls({ startPosition: 0, liveDurationInfinity: false, maxBufferLength: 60, xhrSetup: (xhr) => xhr.setRequestHeader('X-Token', token) });
       P.hls.on(Hls.Events.ERROR, (_, d) => {
-        if (!d.fatal) return;
+        if (!d.fatal || M.on) return;
         if (d.type === Hls.ErrorTypes.MEDIA_ERROR) { P.hls.recoverMediaError(); return; }
         pstatus(`Playback error\n\n${d.details}`);
+        checkMaintenance();
       });
       P.hls.loadSource(pi.url);
       P.hls.attachMedia(video);
@@ -510,8 +526,47 @@ async function start(at, forceHls = false) {
 }
 
 function saveProgress() {
+  if (M.on) return; // playback is torn down: abs() isn't the real position
   const d = total();
-  if (P.mediaId && d > 0 && abs() > 5) api('POST', `/api/media/${P.mediaId}/progress`, { position: abs(), duration: d }).catch(() => {});
+  if (P.mediaId && d > 0 && abs() > 5) {
+    api('POST', `/api/media/${P.mediaId}/progress`, { position: abs(), duration: d })
+      .then((r) => { if (r.maintenance) checkMaintenance(); }).catch(() => {});
+  }
+}
+
+// ---- maintenance mode ----
+// The server answers 503 { maintenance } while the admin has it offline. Stop playback, remember
+// where we were, show a notice, check every 15 s, then carry on (resume the video or redraw the page).
+const M = { on: false, timer: null, resume: null };
+function enterMaintenance(m) {
+  $('maintNote').textContent = m?.message || '';
+  if (M.on) return;
+  M.on = true;
+  if (!P.el.classList.contains('hide') && P.mediaId && P.info && !M.resume) {
+    const at = P.pending ?? abs();
+    M.resume = () => { P.info = null; P.triedHls = false; start(at); };
+  }
+  clearTimeout(P.restartTimer);
+  if (P.info?.sessionId) P.info.sessionId = null; // the server already stopped it
+  teardown();
+  $('maint').classList.remove('hide');
+  clearInterval(M.timer);
+  M.timer = setInterval(checkMaintenance, 15000);
+}
+async function checkMaintenance() {
+  try {
+    const st = await api('GET', '/api/status');
+    if (st.maintenance) return enterMaintenance(st.maintenance);
+    if (M.on) leaveMaintenance();
+  } catch {}
+}
+function leaveMaintenance() {
+  M.on = false;
+  clearInterval(M.timer);
+  $('maint').classList.add('hide');
+  const resume = M.resume;
+  M.resume = null;
+  if (!P.el.classList.contains('hide') && resume) { pstatus('Resuming…'); resume(); } else route();
 }
 
 /** How far the server has converted so far (seconds of the current HLS session). */
@@ -576,9 +631,15 @@ video.addEventListener('timeupdate', updateTime);
 video.addEventListener('play', updateTime);
 video.addEventListener('pause', () => { updateTime(); saveProgress(); });
 video.addEventListener('playing', () => pstatus(''));
-video.addEventListener('waiting', () => { if (P.info) pstatus('Buffering…'); });
+video.addEventListener('waiting', () => {
+  if (P.info) pstatus('Buffering…');
+  clearTimeout(P.stallTimer);
+  P.stallTimer = setTimeout(() => { if (video.readyState < 3 && P.info) checkMaintenance(); }, 8000);
+});
 video.addEventListener('ended', () => { saveProgress(); closePlayer(); });
 video.addEventListener('error', () => {
+  if (M.on) return;
+  checkMaintenance();
   // The browser couldn't decode the file after all: ask the server to convert it.
   if (P.info?.mode === 'direct' && !P.triedHls) { P.triedHls = true; start(abs(), true); return; }
   if (P.info) pstatus(`Playback error (${video.error?.message || video.error?.code || 'unknown'})`);
@@ -616,6 +677,7 @@ async function boot() {
   try {
     const st = await api('GET', '/api/status');
     $('srv').textContent = st.name;
+    if (st.maintenance) enterMaintenance(st.maintenance);
     SAB = !!st.sabEnabled;
     if (!st.tmdb || !st.indexer || !st.usenet) {
       const missing = [!st.indexer && 'an indexer', !st.usenet && 'a Usenet provider', !st.tmdb && 'a TMDB key'].filter(Boolean).join(', ');
