@@ -78,8 +78,37 @@ object Api {
 
     fun load(ctx: Context) {
         val p = ctx.getSharedPreferences("omgtv", Context.MODE_PRIVATE)
-        baseUrl = p.getString("server", "") ?: ""
+        val saved = p.getString("server", "") ?: ""
+        baseUrl = if (saved.isEmpty()) "" else serverUrl(saved)
         token = p.getString("token", "") ?: ""
+        if (baseUrl != saved) p.edit().putString("server", baseUrl).apply() // upgraded to https
+    }
+
+    /**
+     * The address as typed, made into a URL. Home-network servers (private IPs, single-word or .local
+     * names) use http, since they can't have certificates. Anything else is on the internet and gets
+     * https, even if typed as http://: otherwise the first request would send the key unencrypted.
+     */
+    fun serverUrl(typed: String): String {
+        val t = typed.trim().trimEnd('/')
+        val rest = t.replaceFirst(Regex("^https?://", RegexOption.IGNORE_CASE), "")
+        val host = rest.substringBefore('/').let { h -> if (h.startsWith("[")) h.substringBefore(']').drop(1) else h.substringBefore(':') }.lowercase()
+        return when {
+            t.startsWith("https://", ignoreCase = true) -> "https://$rest"
+            isHomeNetwork(host) -> "http://$rest"
+            else -> "https://$rest"
+        }
+    }
+
+    private fun isHomeNetwork(host: String): Boolean {
+        if (host == "localhost" || '.' !in host && ':' !in host) return true // single-word names (e.g. "nas")
+        if (host.endsWith(".local") || host.endsWith(".lan") || host.endsWith(".home.arpa") || host.endsWith(".ts.net")) return true
+        val v4 = host.split('.').mapNotNull { it.toIntOrNull() }.takeIf { it.size == 4 && host.count { c -> c == '.' } == 3 }
+        if (v4 != null) {
+            val (a, b) = v4
+            return a == 10 || a == 127 || (a == 172 && b in 16..31) || (a == 192 && b == 168) || (a == 169 && b == 254) || (a == 100 && b in 64..127)
+        }
+        return ':' in host && (host == "::1" || host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe8") || host.startsWith("fe9") || host.startsWith("fea") || host.startsWith("feb"))
     }
 
     fun save(ctx: Context, server: String, tok: String) {

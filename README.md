@@ -157,13 +157,16 @@ server.
    ```
    tv.example.com {
        reverse_proxy 127.0.0.1:32500
+       header Strict-Transport-Security "max-age=31536000"
        log {
            output discard
        }
    }
    ```
    then `sudo systemctl reload caddy`. Discarding the access log keeps device keys out of it
-   (video URLs carry the key).
+   (video URLs carry the key). The `Strict-Transport-Security` line makes browsers use https from
+   then on, even for an old `http://` bookmark. The TV app does the same by itself: an internet
+   address typed as `http://` is used as `https://`. Only home-network addresses use plain http.
 4. Firewall: allow only SSH, 80 and 443 (`sudo ufw allow OpenSSH && sudo ufw allow 80,443/tcp && sudo ufw enable`).
 5. Open the setup page through an SSH tunnel. It isn't served to the internet:
    `ssh -L 32500:127.0.0.1:32500 you@server`, then visit `http://localhost:32500`.

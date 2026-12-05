@@ -452,7 +452,8 @@ fun SettingsScreen(onSaved: () -> Unit) {
     }
 
     fun pair() {
-        val url = server.trim().trimEnd('/').let { if (it.startsWith("http")) it else "http://$it" }
+        val url = Api.serverUrl(server)
+        if (url != server.trim().trimEnd('/')) server = url // show what we'll actually use (e.g. https://)
         if (code.trim().length != 6) { status = "Enter the 6-digit code shown on the server's setup page"; return }
         status = "Pairing…"
         scope.launch {
