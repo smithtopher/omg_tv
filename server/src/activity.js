@@ -166,6 +166,7 @@ export function snapshot() {
       memory: { total: os.totalmem(), free: os.freemem(), server: process.memoryUsage().rss },
       usenet: nntp.poolStats(),
       conversions: hls.count(),
+      disk: hls.diskSpace(),
       uptime: Math.round(process.uptime()),
     },
   };

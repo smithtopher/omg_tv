@@ -526,7 +526,10 @@ function seekTo(target) {
   target = Math.max(0, Math.min(target, Math.max(0, total() - 3)));
   if (P.info.mode === 'direct') { video.currentTime = target; return; }
   const rel = target - P.offset;
-  if (P.pending == null && rel >= 0 && rel <= available() - 2) { video.currentTime = rel; return; }
+  // The server deletes converted segments ~10 minutes behind the player, so jumps back of more than
+  // 5 minutes restart the conversion too.
+  const oldest = Math.max(0, (video.currentTime || 0) - 300);
+  if (P.pending == null && rel >= oldest && rel <= available() - 2) { video.currentTime = rel; return; }
   // Outside what's converted: restart the conversion there, once the user stops seeking.
   P.pending = target;
   updateTime();

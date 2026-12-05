@@ -201,7 +201,10 @@ class PlayerActivity : ComponentActivity() {
         val window = player.currentTimeline.takeIf { !it.isEmpty }?.getWindow(player.currentMediaItemIndex, Timeline.Window())
         val available = window?.durationMs?.takeIf { it != C.TIME_UNSET }?.div(1000.0) ?: 0.0
         val rel = target - offset
-        if (pendingTarget == null && rel in 0.0..(available - 2)) {
+        // The server deletes converted segments ~10 minutes behind the player, so jumps back of
+        // more than 5 minutes restart the transcode too.
+        val oldest = (player.currentPosition / 1000.0 - 300).coerceAtLeast(0.0)
+        if (pendingTarget == null && rel >= oldest && rel <= available - 2) {
             player.seekTo((rel * 1000).toLong())
         } else {
             // Out of range: wait for the user to stop pressing, then restart the transcode once.

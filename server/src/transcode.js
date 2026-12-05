@@ -12,6 +12,25 @@ const sessions = new Map(); // sid -> session
 const SEGMENT_SECONDS = 4;
 const IDLE_KILL_MS = 90_000;
 
+// Disk: ffmpeg would otherwise convert the whole film as fast as it can (a 10 GB release in a few
+// minutes), filling the disk and hogging Usenet connections. So it reads a minute's burst for a
+// quick start and then 1.5x real time, and segments well behind the furthest one a player has
+// asked for are deleted. Players restart the conversion for longer backward seeks.
+const READ_BURST_SECONDS = 60;
+const READ_RATE = 1.5;
+const KEEP_BEHIND_SEGMENTS = (10 * 60) / SEGMENT_SECONDS; // 10 minutes
+const MIN_FREE_BYTES = 2 * 1024 ** 3;
+
+/** Free and total bytes on the disk that holds conversions. */
+export function diskSpace() {
+  try {
+    const st = fs.statfsSync(HLS_ROOT);
+    return { free: st.bavail * st.bsize, total: st.blocks * st.bsize };
+  } catch {
+    return null;
+  }
+}
+
 // ---- encoder choice ----------------------------------------------------------------
 // Hardware first (fast, cool, quiet), then software. Each candidate is proven with a tiny test
 // encode, because ffmpeg lists encoders it was built with even when the GPU/driver isn't there.
@@ -80,6 +99,7 @@ export async function probeEncoders() {
 function buildArgs({ file, start, decision, caps, dir, enc }) {
   const args = ['-hide_banner', '-loglevel', 'error', '-nostdin'];
   if (!decision.copyVideo) args.push(...preInput(enc));
+  args.push('-readrate', String(READ_RATE), '-readrate_initial_burst', String(READ_BURST_SECONDS));
   if (start > 0) args.push('-ss', String(start));
   args.push('-i', file, '-map', '0:v:0');
   if (decision.audioStream) args.push('-map', `0:${decision.audioStream.index}`);
@@ -140,6 +160,11 @@ export async function start({ mediaId, file, start = 0, decision, caps, clientId
   // One stream per TV: stop whatever this client was watching before.
   for (const s of sessions.values()) if (s.clientId === clientId) stop(s.id);
 
+  const disk = diskSpace();
+  if (disk && disk.free < MIN_FREE_BYTES) {
+    console.warn(`[hls] refusing to convert: only ${(disk.free / 1e9).toFixed(1)} GB free`);
+    throw Object.assign(new Error("The server's disk is nearly full, so it can't convert this video right now."), { status: 507 });
+  }
   const id = crypto.randomBytes(8).toString('hex');
   const dir = path.join(HLS_ROOT, id);
   fs.mkdirSync(dir, { recursive: true });
@@ -156,7 +181,7 @@ export async function start({ mediaId, file, start = 0, decision, caps, clientId
 
   const proc = spawn(config.ffmpeg, args, { stdio: ['ignore', 'ignore', 'pipe'] });
   const mode = !decision.copyVideo ? 'video converted' : decision.copyAudio ? 'repackaged' : 'sound converted';
-  const session = { id, mediaId, clientId, mode, dir, proc, start, stderr: '', exited: false, error: null, lastSeen: Date.now() };
+  const session = { id, mediaId, clientId, mode, dir, proc, start, stderr: '', exited: false, error: null, lastSeen: Date.now(), maxSeg: -1, pruned: 0 };
   proc.stderr.on('data', (d) => (session.stderr = (session.stderr + d).slice(-4000)));
   proc.on('exit', (code) => {
     session.exited = true;
@@ -185,7 +210,17 @@ export function filePath(id, name) {
   const s = sessions.get(id);
   if (!s || !/^[\w.-]+$/.test(name)) return null;
   s.lastSeen = Date.now();
+  const n = name.match(/^seg(\d+)\.ts$/);
+  if (n) s.maxSeg = Math.max(s.maxSeg, Number(n[1]));
   return path.join(s.dir, name);
+}
+
+/** Delete segments far behind the furthest one the player has asked for. */
+function prune(s) {
+  const upTo = s.maxSeg - KEEP_BEHIND_SEGMENTS;
+  for (; s.pruned < upTo; s.pruned++) {
+    fs.rm(path.join(s.dir, `seg${String(s.pruned).padStart(5, '0')}.ts`), { force: true }, () => {});
+  }
 }
 
 /** What a session is playing and how, for activity tracking. */
@@ -201,5 +236,8 @@ export function stopAll() {
 
 setInterval(() => {
   const now = Date.now();
-  for (const s of sessions.values()) if (now - s.lastSeen > IDLE_KILL_MS) stop(s.id);
+  for (const s of sessions.values()) {
+    if (now - s.lastSeen > IDLE_KILL_MS) stop(s.id);
+    else prune(s);
+  }
 }, 15_000).unref();
