@@ -54,7 +54,8 @@ Open the setup page (the installer opens it; otherwise `http://<that computer's 
 5. Optional: **SABnzbd** address and key, for "download to keep".
 
 Every section has a **Test** button. Saved passwords and keys are never shown again: leave a
-field blank to keep what's saved.
+field blank to keep what's saved. If you change the server or URL a password or key belongs to,
+type it again: a saved secret is never sent somewhere new.
 
 ## 3. Install the TV app
 
@@ -172,7 +173,12 @@ server.
 Settings for unusual setups:
 - `TRUST_PROXY=172.17.0.1`: the proxy isn't on this machine's loopback (e.g. Caddy in Docker).
   The server believes `X-Forwarded-For` only from loopback and these addresses.
-- `ADMIN_FROM=any`: serve the setup page to the internet as well. Not recommended.
+- `ADMIN_FROM=any`: serve the setup page over the internet too, so you don't need the SSH tunnel.
+  Signing in from the internet is stricter than at home: the admin password must be at least 12
+  characters (set it on the server's own network first), 3 wrong tries from an address lock it out
+  for 5 minutes, doubling up to a day, 10 wrong passwords in an hour from anywhere pause internet
+  sign-in for an hour, and sessions last a day instead of a week. Each internet sign-in is logged
+  with its address. The first admin password can only be created on the server's own network.
 - `DISCOVERY=off`: don't answer LAN discovery even when listening on all addresses.
 
 ## Troubleshooting

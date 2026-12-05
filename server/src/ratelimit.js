@@ -98,6 +98,8 @@ export function fmt(ms) {
 
 export const pairing = new Backoff('pairing code');
 export const login = new Backoff('admin password');
+/** Admin sign-in from the internet: 3 tries, then 5 min doubling up to a day. */
+export const remoteLogin = new Backoff('admin password from the internet', { free: 3, baseMs: 5 * 60_000, maxMs: 24 * 3600_000 });
 
 /** Requests with a missing or wrong key, per address (scanners, old devices after "Unpair all"). */
 export const unauthorised = new Bucket('requests without a valid key', { burst: 30, perSecond: 0.5 });
@@ -128,5 +130,5 @@ export function forDevice(deviceKey, method, path) {
 }
 
 setInterval(() => {
-  for (const x of [pairing, login, unauthorised, images, api, indexer, indexerHourly, playback]) x.prune();
+  for (const x of [pairing, login, remoteLogin, unauthorised, images, api, indexer, indexerHourly, playback]) x.prune();
 }, 600_000).unref();

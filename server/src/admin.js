@@ -19,7 +19,8 @@ import * as tmdb from './tmdb.js';
 import * as sab from './sab.js';
 import * as hls from './transcode.js';
 import { recent, LOG_FILE } from './log.js';
-import { clientIp, isHttps, adminAllowed, deviceName } from './net.js';
+import { clientIp, isHttps, adminAllowed, deviceName, isPrivate } from './net.js';
+import { locate } from './geoip.js';
 import * as activity from './activity.js';
 import * as maintenance from './maintenance.js';
 import * as limits from './ratelimit.js';
@@ -33,6 +34,8 @@ const hlsJsSource = () => (hlsJs ??= typeof __HLS_JS__ !== 'undefined' ? __HLS_J
 
 const sessions = new Map(); // id -> expiry
 const SESSION_MS = 7 * 24 * 3600_000;
+const REMOTE_SESSION_MS = 24 * 3600_000; // signed in from the internet (ADMIN_FROM=any)
+const REMOTE_MIN_PASSWORD = 12;
 const COOKIE = 'wtflicks_admin';
 
 // ---- small helpers -------------------------------------------------------------------
@@ -89,11 +92,36 @@ function sessionOf(req) {
   return m[1];
 }
 
-function newSession(req) {
+function newSession(req, ms = SESSION_MS) {
   const id = crypto.randomBytes(24).toString('base64url');
-  sessions.set(id, Date.now() + SESSION_MS);
-  return `${COOKIE}=${id}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_MS / 1000}${isHttps(req) ? '; Secure' : ''}`;
+  sessions.set(id, Date.now() + ms);
+  return `${COOKIE}=${id}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${ms / 1000}${isHttps(req) ? '; Secure' : ''}`;
 }
+
+// Internet sign-in (only possible with ADMIN_FROM=any) is held to stricter rules than the home
+// network: a longer password, a harsher back-off per address, and a pause for everyone after 10
+// wrong passwords in an hour (so guessing spread over many addresses gets nowhere).
+const REMOTE_FAILS_PER_HOUR = 10;
+const remoteFails = [];
+function remoteLoginPaused() {
+  const hourAgo = Date.now() - 3600_000;
+  while (remoteFails.length && remoteFails[0] < hourAgo) remoteFails.shift();
+  return remoteFails.length >= REMOTE_FAILS_PER_HOUR ? remoteFails[0] + 3600_000 - Date.now() : 0;
+}
+
+/**
+ * A blank secret field means "keep the saved one", but never for a different destination: someone
+ * signed in to this page could otherwise point the Usenet server, an indexer or SABnzbd at their
+ * own machine, press Test, and collect the saved password or key.
+ */
+function keepSecret(typed, saved, sameDestination, what) {
+  const t = String(typed || '').trim();
+  if (t) return t;
+  if (saved && !sameDestination) throw Object.assign(new Error(`Type the ${what} again: a saved one isn't sent to a different server.`), { status: 400 });
+  return saved || '';
+}
+const sameUsenet = (a, b) => String(a.host || '').trim().toLowerCase() === String(b.host || '').trim().toLowerCase()
+  && Number(a.port) === Number(b.port) && (!!a.ssl || !b.ssl);
 
 export function lanUrls() {
   return Object.values(os.networkInterfaces()).flat()
@@ -131,7 +159,7 @@ function applyEdit(b) {
         id: old?.id || crypto.randomBytes(4).toString('hex'),
         name: String(ix.name || '').trim() || new URL(normaliseIndexerUrl(ix.url) || 'https://indexer').hostname,
         url: normaliseIndexerUrl(ix.url),
-        apiKey: String(ix.apiKey || '').trim() || old?.apiKey || '',
+        apiKey: keepSecret(ix.apiKey, old?.apiKey, normaliseIndexerUrl(ix.url) === normaliseIndexerUrl(old?.url), 'API key'),
         enabled: ix.enabled !== false,
       };
     }).filter((ix) => ix.url);
@@ -143,12 +171,13 @@ function applyEdit(b) {
       port: Number(u.port ?? s.usenet.port) || 563,
       ssl: u.ssl ?? s.usenet.ssl,
       username: String(u.username ?? s.usenet.username).trim(),
-      password: String(u.password || '') || s.usenet.password,
       connections: Math.max(1, Math.min(50, Number(u.connections ?? s.usenet.connections) || 10)),
     };
+    patch.usenet.password = keepSecret(u.password, s.usenet.password, sameUsenet(patch.usenet, s.usenet), 'Usenet password');
   }
   if (b.sab) {
-    patch.sab = { url: String(b.sab.url ?? s.sab.url).trim().replace(/\/+$/, ''), apiKey: String(b.sab.apiKey || '').trim() || s.sab.apiKey };
+    const url = String(b.sab.url ?? s.sab.url).trim().replace(/\/+$/, '');
+    patch.sab = { url, apiKey: url ? keepSecret(b.sab.apiKey, s.sab.apiKey, url === s.sab.url, 'SABnzbd API key') : '' };
     if (!patch.sab.url) patch.sab.apiKey = '';
   }
   if (Array.isArray(b.mediaDirs)) patch.mediaDirs = b.mediaDirs.map((d) => String(d).trim()).filter(Boolean);
@@ -196,14 +225,16 @@ async function runTest(kind, b) {
   const s = getSettings();
   if (kind === 'indexer') {
     const old = s.indexers.find((o) => o.id === b.id);
-    const ix = { name: b.name || 'Indexer', url: normaliseIndexerUrl(b.url || old?.url), apiKey: String(b.apiKey || '').trim() || old?.apiKey || '' };
+    const url = normaliseIndexerUrl(b.url || old?.url);
+    const ix = { name: b.name || 'Indexer', url, apiKey: keepSecret(b.apiKey, old?.apiKey, url === normaliseIndexerUrl(old?.url), 'API key') };
     if (!ix.url || !ix.apiKey) throw new Error('Enter the indexer URL and API key');
     const caps = await nzb.testIndexer(ix);
     const by = [caps.movie.includes('imdbid') && 'films by IMDb id', caps.tv.includes('tvdbid') && 'TV by TVDB id'].filter(Boolean);
     return { message: `Connected${caps.server ? ` to ${caps.server}` : ''}. ${by.length ? `Searches ${by.join(' and ')}.` : 'Text search only (matching may be less exact).'}` };
   }
   if (kind === 'usenet') {
-    const u = { ...s.usenet, ...b, port: Number(b.port || s.usenet.port), password: b.password || s.usenet.password };
+    const u = { ...s.usenet, ...b, port: Number(b.port || s.usenet.port) };
+    u.password = keepSecret(b.password, s.usenet.password, sameUsenet(u, s.usenet), 'Usenet password');
     if (!u.host) throw new Error('Enter the server address');
     const r = await nntp.testServer(u);
     return { message: `Logged in to ${u.host} (${r.ms} ms)` };
@@ -215,7 +246,8 @@ async function runTest(kind, b) {
     return { message: 'TMDB key works' };
   }
   if (kind === 'sab') {
-    const r = await sab.test({ url: String(b.url || s.sab.url).replace(/\/+$/, ''), apiKey: String(b.apiKey || '').trim() || s.sab.apiKey });
+    const url = String(b.url || s.sab.url).replace(/\/+$/, '');
+    const r = await sab.test({ url, apiKey: keepSecret(b.apiKey, s.sab.apiKey, url === s.sab.url, 'SABnzbd API key') });
     return { message: `Connected to SABnzbd ${r.version}` };
   }
   if (kind === 'ffmpeg') {
@@ -292,16 +324,42 @@ export async function handle(req, res, url) {
     }
     if (route === 'password' && req.method === 'POST') {
       const b = await body(req);
+      const remote = !isPrivate(ip);
+      // Otherwise whoever reached a fresh server over the internet first would own it.
+      if (!hasPassword && remote) return json(res, 403, { error: 'Create the admin password from the server\'s own network first.' }), true;
       if (hasPassword && !sid) return json(res, 401, { error: 'Sign in first' }), true;
-      if (String(b.password || '').length < 6) return json(res, 400, { error: 'Use at least 6 characters' }), true;
+      const min = remote ? REMOTE_MIN_PASSWORD : 6;
+      if (String(b.password || '').length < min) return json(res, 400, { error: `Use at least ${min} characters` }), true;
       setAdminPassword(b.password);
       return json(res, 200, { ok: true }, { 'Set-Cookie': newSession(req) }), true;
     }
     if (route === 'login' && req.method === 'POST') {
-      if (lockedOut(res, limits.login, ip, 'passwords')) return true;
+      const remote = !isPrivate(ip);
+      const backoff = remote ? limits.remoteLogin : limits.login;
+      if (remote) {
+        const paused = remoteLoginPaused();
+        if (paused) {
+          return json(res, 429, { error: `Signing in from the internet is paused for ${limits.fmt(paused)} after too many wrong passwords. Use the server's own network, or wait.` },
+            { 'Retry-After': String(Math.ceil(paused / 1000)) }), true;
+        }
+      }
+      if (lockedOut(res, backoff, ip, 'passwords')) return true;
       const b = await body(req);
-      if (!hasPassword || !checkAdminPassword(b.password || '')) return wrong(res, limits.login, ip, 401, 'Wrong password'), true;
-      limits.login.succeed(ip);
+      const pw = String(b.password || '');
+      // Checked before the password itself, so this says nothing about whether a short one was right.
+      if (remote && hasPassword && pw.length < REMOTE_MIN_PASSWORD) {
+        remoteFails.push(Date.now());
+        return wrong(res, backoff, ip, 401, `Signing in from the internet needs a password of at least ${REMOTE_MIN_PASSWORD} characters. Change it on the server's own network`), true;
+      }
+      if (!hasPassword || !checkAdminPassword(pw)) {
+        if (remote && remoteFails.push(Date.now()) === REMOTE_FAILS_PER_HOUR) console.warn(`[admin] ${REMOTE_FAILS_PER_HOUR} wrong passwords from the internet in an hour: internet sign-in paused`);
+        return wrong(res, backoff, ip, 401, 'Wrong password'), true;
+      }
+      backoff.succeed(ip);
+      if (remote) {
+        console.log(`[admin] signed in from the internet: ${ip}${locate(ip) ? ` (${locate(ip)})` : ''}`);
+        return json(res, 200, { ok: true }, { 'Set-Cookie': newSession(req, REMOTE_SESSION_MS) }), true;
+      }
       return json(res, 200, { ok: true }, { 'Set-Cookie': newSession(req) }), true;
     }
     if (route === 'logout' && req.method === 'POST') {

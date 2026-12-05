@@ -10,7 +10,7 @@
 set -eu
 
 REPO="${WTFLICKS_REPO:-smithtopher/omg_tv}"
-VERSION="${WTFLICKS_VERSION:-latest}"   # or e.g. v0.7.1
+VERSION="${WTFLICKS_VERSION:-latest}"   # or e.g. v0.7.2
 PORT="${PORT:-32500}"
 
 say()  { printf '\033[1;33m==>\033[0m %s\n' "$*"; }
