@@ -176,9 +176,17 @@ function waitForSegments(session, n = 2, timeoutMs = 45_000) {
   });
 }
 
-export async function start({ mediaId, file, start = 0, decision, caps, clientId = 'default' }) {
+// Each paired device may run this many conversions at once (a second tab, a seek racing the old
+// session). clientId is chosen by the player, so it can't be trusted to limit this on its own.
+const MAX_PER_DEVICE = 2;
+
+export async function start({ mediaId, file, start = 0, decision, caps, clientId = 'default', owner = null }) {
   // One stream per TV: stop whatever this client was watching before.
   for (const s of sessions.values()) if (s.clientId === clientId) stop(s.id);
+  if (owner) {
+    const mine = [...sessions.values()].filter((s) => s.owner === owner).sort((a, b) => a.started - b.started);
+    for (const s of mine.slice(0, Math.max(0, mine.length - MAX_PER_DEVICE + 1))) stop(s.id);
+  }
 
   const disk = diskSpace();
   if (disk && disk.free < MIN_FREE_BYTES) {
@@ -201,7 +209,7 @@ export async function start({ mediaId, file, start = 0, decision, caps, clientId
 
   const proc = spawn(config.ffmpeg, args, { stdio: ['ignore', 'ignore', 'pipe'] });
   const mode = !decision.copyVideo ? 'video converted' : decision.copyAudio ? 'repackaged' : 'sound converted';
-  const session = { id, mediaId, clientId, mode, dir, proc, start, stderr: '', exited: false, error: null, lastSeen: Date.now(), maxSeg: -1, pruned: 0 };
+  const session = { id, mediaId, clientId, owner, started: Date.now(), mode, dir, proc, start, stderr: '', exited: false, error: null, lastSeen: Date.now(), maxSeg: -1, pruned: 0 };
   proc.stderr.on('data', (d) => (session.stderr = (session.stderr + d).slice(-4000)));
   proc.on('exit', (code) => {
     session.exited = true;

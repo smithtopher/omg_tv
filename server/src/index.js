@@ -18,6 +18,7 @@ import { clientIp } from './net.js';
 import * as activity from './activity.js';
 import * as geoip from './geoip.js';
 import * as maintenance from './maintenance.js';
+import * as limits from './ratelimit.js';
 
 const DISCOVERY_PORT = 32515;
 
@@ -49,10 +50,14 @@ function parseCaps(q) {
   };
 }
 
-const send = (res, status, body) => {
-  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+const send = (res, status, body, headers = {}) => {
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers });
   res.end(JSON.stringify(body));
 };
+
+const tooMany = (res, seconds) => send(res, 429,
+  { error: `Too many requests. Try again in ${limits.fmt(seconds * 1000)}.`, retryAfter: seconds },
+  { 'Retry-After': String(seconds) });
 
 async function readJson(req) {
   let s = '';
@@ -209,7 +214,7 @@ route('GET', '/api/media/(\\w+)', async ({ m, q }) => {
 });
 
 // Start playback: returns a URL the TV should hand to ExoPlayer.
-route('POST', '/api/media/(\\w+)/play', async ({ m, q, body }) => {
+route('POST', '/api/media/(\\w+)/play', async ({ m, q, body, req }) => {
   const item = mediaOr404(m[1]);
   const caps = parseCaps(q);
   const info = await library.probe(item.path, item.size);
@@ -223,7 +228,7 @@ route('POST', '/api/media/(\\w+)/play', async ({ m, q, body }) => {
   const d = decision.mode === 'direct'
     ? { copyVideo: true, copyAudio: true, audioStream: info.audio.find((a) => a.default) || info.audio[0] }
     : decision;
-  const r = await hls.start({ mediaId: item.id, file: item.path, start: startAt, decision: d, caps, clientId: body.clientId });
+  const r = await hls.start({ mediaId: item.id, file: item.path, start: startAt, decision: d, caps, clientId: body.clientId, owner: req.device?.id || req.clientIp });
   return { mode: 'hls', url: r.playlist, sessionId: r.sessionId, start: r.start, duration: info.duration, reasons: decision.reasons };
 });
 
@@ -323,12 +328,21 @@ const server = http.createServer(async (req, res) => {
   // Everything the TV uses needs the token it got when pairing.
   if ((p.startsWith('/api/') || p.startsWith('/media/') || p.startsWith('/hls/'))) {
     const device = deviceForToken(req.headers['x-token'] || url.searchParams.get('token'));
-    if (!device) return send(res, 401, { error: 'Not paired with this server', needsPairing: true });
     const ip = clientIp(req);
+    if (!device) {
+      // Only failed requests count against the address, so a stale device can't lock out others there.
+      const wait = limits.unauthorised.take(ip);
+      return wait ? tooMany(res, wait) : send(res, 401, { error: 'Not paired with this server', needsPairing: true });
+    }
     admin.sawDevice(device, ip);
     // ffmpeg/ffprobe reading a source over loopback with the server key isn't a viewer.
     const internal = device.legacy && /^(127\.|::1$)/.test(ip);
-    if (!internal) Object.assign(req, { device, clientIp: ip });
+    if (!internal) {
+      Object.assign(req, { device, clientIp: ip });
+      // Devices paired before 0.5 share one key: give each address its own budget.
+      const wait = limits.forDevice(device.id || `legacy:${ip}`, req.method, p);
+      if (wait) return tooMany(res, wait);
+    }
     if (maintenance.state() && !maintenance.allowed(req.method, p)) return send(res, 503, maintenance.body());
     if (p.startsWith('/media/') || p.startsWith('/hls/')) {
       mediaResponses.add(res);
@@ -338,7 +352,10 @@ const server = http.createServer(async (req, res) => {
 
   // Media bytes
   let m;
-  if ((m = p.match(/^\/img\/(w\d+|original)\/([\w-]+\.(?:jpg|png))$/))) return serveImage(req, res, m[1], m[2]);
+  if ((m = p.match(/^\/img\/(w\d+|original)\/([\w-]+\.(?:jpg|png))$/))) {
+    const wait = limits.images.take(clientIp(req));
+    return wait ? tooMany(res, wait) : serveImage(req, res, m[1], m[2]);
+  }
   if ((m = p.match(/^\/media\/(\w+)\/file(\.\w+)?$/))) {
     if (req.method === 'GET') activity.request(req, res, m[1], 'direct play');
     const s = streams.get(m[1]);

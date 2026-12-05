@@ -123,8 +123,14 @@ server: Apple VideoToolbox, NVIDIA NVENC, Intel Quick Sync, AMD AMF, VA-API, or 
   connections for something else. It closes every Usenet connection at once (even mid-download)
   and stops all streams. TVs and browsers show "Down for maintenance" with your optional note,
   check every 15 seconds, and pick up where they were when you end it. It stays on across restarts.
-- After 20 wrong pairing codes in total, pairing stops working until you click **New code**, so the
-  6-digit code can't be guessed.
+- Wrong pairing codes and admin passwords back off per address: 3 free tries, then a wait of
+  30 s, 1 min, 2 min… up to an hour. And after 20 wrong pairing codes in total, from anywhere,
+  pairing stops working until you click **New code**, so the 6-digit code can't be guessed.
+- Rate limits: each paired device gets about 4 API requests a second (bursts of 120), 20 indexer
+  searches a minute and 150 an hour (indexers cap your API calls), and 30 playback starts a
+  minute. Each device can run at most 2 conversions at once. Requests with a wrong key and poster
+  images are limited per address. Over a limit, the player shows "Too many requests. Try again
+  in …".
 - On a home network, don't forward the server's port to the internet. To watch from elsewhere,
   use [Tailscale](https://tailscale.com) (there's a Fire TV app), or host it as below.
 

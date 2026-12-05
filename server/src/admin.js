@@ -22,6 +22,7 @@ import { recent, LOG_FILE } from './log.js';
 import { clientIp, isHttps, adminAllowed, deviceName } from './net.js';
 import * as activity from './activity.js';
 import * as maintenance from './maintenance.js';
+import * as limits from './ratelimit.js';
 
 /* global __ADMIN_HTML__, __WATCH_HTML__, __HLS_JS__ */
 // Packaged builds embed these at build time; from source they're read from disk.
@@ -50,16 +51,20 @@ async function body(req) {
   return s ? JSON.parse(s) : {};
 }
 
-// Simple per-IP throttle for password and pairing guesses.
-const attempts = new Map();
-function throttled(ip, kind) {
-  const k = `${kind}:${ip}`;
-  const now = Date.now();
-  const a = (attempts.get(k) || []).filter((t) => now - t < 60_000);
-  attempts.set(k, a);
-  return a.length >= 5;
+// Wrong pairing codes and passwords back off per address (see ratelimit.js): 3 free tries, then
+// 30 s, 1 min, 2 min, ... up to an hour. The answer says how long, in words and in Retry-After.
+function lockedOut(res, backoff, ip, what) {
+  const wait = backoff.wait(ip);
+  if (!wait) return false;
+  json(res, 429, { error: `Too many wrong ${what}. Try again in ${limits.fmt(wait)}.`, retryAfter: Math.ceil(wait / 1000) },
+    { 'Retry-After': String(Math.ceil(wait / 1000)) });
+  return true;
 }
-const failed = (ip, kind) => attempts.get(`${kind}:${ip}`)?.push(Date.now()) ?? attempts.set(`${kind}:${ip}`, [Date.now()]);
+function wrong(res, backoff, ip, status, error) {
+  const lock = backoff.fail(ip);
+  json(res, status, { error: lock ? `${error}. Too many wrong tries: wait ${limits.fmt(lock)} before trying again.` : error },
+    lock ? { 'Retry-After': String(Math.ceil(lock / 1000)) } : {});
+}
 
 // The per-IP throttle doesn't stop guessing spread over many addresses, so the code also stops
 // working after this many wrong guesses in total, until a new one is made on the setup page.
@@ -258,16 +263,16 @@ export async function handle(req, res, url) {
 
   // Pairing: exchange the 6-digit code shown on the setup page for a token of this device's own.
   if (req.method === 'POST' && p === '/api/pair') {
-    if (throttled(ip, 'pair')) return json(res, 429, { error: 'Too many tries; wait a minute' }), true;
+    if (lockedOut(res, limits.pairing, ip, 'pairing codes')) return true;
     if (pairingLocked()) return json(res, 423, { error: 'Pairing is locked after too many wrong codes. Make a new code on the setup page.' }), true;
     const b = await body(req).catch(() => ({}));
     const want = Buffer.from(String(getSettings().pairingCode));
     const got = Buffer.from(String(b.code || '').trim());
     if (got.length !== want.length || !crypto.timingSafeEqual(got, want)) {
-      failed(ip, 'pair');
       if (++pairFails.n === MAX_PAIR_FAILS) console.warn(`[pair] ${MAX_PAIR_FAILS} wrong pairing codes: pairing locked until a new code is made`);
-      return json(res, 403, { error: 'Wrong pairing code' }), true;
+      return wrong(res, limits.pairing, ip, 403, 'Wrong pairing code'), true;
     }
+    limits.pairing.succeed(ip);
     const name = deviceName(req);
     console.log(`[pair] ${name} at ${ip} paired`);
     return json(res, 200, { token: addDevice(name, ip), name: os.hostname() }), true;
@@ -293,12 +298,10 @@ export async function handle(req, res, url) {
       return json(res, 200, { ok: true }, { 'Set-Cookie': newSession(req) }), true;
     }
     if (route === 'login' && req.method === 'POST') {
-      if (throttled(ip, 'login')) return json(res, 429, { error: 'Too many tries; wait a minute' }), true;
+      if (lockedOut(res, limits.login, ip, 'passwords')) return true;
       const b = await body(req);
-      if (!hasPassword || !checkAdminPassword(b.password || '')) {
-        failed(ip, 'login');
-        return json(res, 401, { error: 'Wrong password' }), true;
-      }
+      if (!hasPassword || !checkAdminPassword(b.password || '')) return wrong(res, limits.login, ip, 401, 'Wrong password'), true;
+      limits.login.succeed(ip);
       return json(res, 200, { ok: true }, { 'Set-Cookie': newSession(req) }), true;
     }
     if (route === 'logout' && req.method === 'POST') {
