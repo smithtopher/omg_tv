@@ -27,16 +27,18 @@ function deviceOf(device) {
   return { id: device.id, name: (getSettings().devices || []).find((d) => d.id === device.id)?.name || device.name };
 }
 
+/** The title behind a media id, or null if the server doesn't know it (e.g. a stale id after a restart). */
 function titleOf(mediaId) {
   const s = streams.get(mediaId);
   if (s) return { titleId: s.progressId, title: s.name, release: s.release };
   const l = library.get(mediaId);
-  return { titleId: mediaId, title: l?.name || 'Unknown', release: l ? path.basename(l.path) : '' };
+  return l ? { titleId: mediaId, title: l.name, release: path.basename(l.path) } : null;
 }
 
 function playFor(device, ip, mediaId) {
   const dev = deviceOf(device);
   const t = titleOf(mediaId);
+  if (!t) return null;
   const key = `${dev.id}|${t.titleId}`;
   let p = plays.get(key);
   if (!p) {
@@ -57,6 +59,7 @@ function playFor(device, ip, mediaId) {
 export function request(req, res, mediaId, mode) {
   if (!req.device || !mediaId) return;
   const p = playFor(req.device, req.clientIp, mediaId);
+  if (!p) return;
   p.mode = mode;
   // Count bytes as they're sent: a direct-play range request can run for minutes.
   const write = res.write;
@@ -71,6 +74,7 @@ export function request(req, res, mediaId, mode) {
 export function progress(req, mediaId, position, duration) {
   if (!req.device) return;
   const p = playFor(req.device, req.clientIp, mediaId);
+  if (!p) return;
   const now = Date.now();
   if (p.lastReport) {
     const d = position - p.lastReport.position;

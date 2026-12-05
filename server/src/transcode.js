@@ -13,12 +13,32 @@ const SEGMENT_SECONDS = 4;
 const IDLE_KILL_MS = 90_000;
 
 // Disk: ffmpeg would otherwise convert the whole film as fast as it can (a 10 GB release in a few
-// minutes), filling the disk and hogging Usenet connections. So it reads a minute's burst for a
-// quick start and then 1.5x real time, and segments well behind the furthest one a player has
-// asked for are deleted. Players restart the conversion for longer backward seeks.
+// minutes), filling the disk and hogging Usenet connections. So:
+// - where ffmpeg supports it (6.1+), it reads a minute's burst for a quick start, then 1.5x real time;
+// - it's paused (SIGSTOP) once it's 3 minutes ahead of the furthest segment the player has asked
+//   for, and resumed at 2 minutes (not on Windows, which has no such signal);
+// - segments 10 minutes behind that are deleted. Players restart the conversion for longer
+//   backward seeks.
 const READ_BURST_SECONDS = 60;
 const READ_RATE = 1.5;
 const KEEP_BEHIND_SEGMENTS = (10 * 60) / SEGMENT_SECONDS; // 10 minutes
+const PAUSE_AHEAD_SEGMENTS = (3 * 60) / SEGMENT_SECONDS;
+const RESUME_AHEAD_SEGMENTS = (2 * 60) / SEGMENT_SECONDS;
+const CAN_PAUSE = process.platform !== 'win32';
+
+// Does this ffmpeg know -readrate_initial_burst (6.1+)? Older ones reject unknown options outright.
+let readRateSupport = null; // Promise<boolean>
+function supportsReadRate() {
+  readRateSupport ??= new Promise((resolve) => {
+    if (!config.ffmpeg) return resolve(false);
+    execFile(config.ffmpeg, ['-hide_banner', '-h', 'full'], { timeout: 20_000, maxBuffer: 32 * 1024 * 1024 }, (err, out) => {
+      const ok = !err && /readrate_initial_burst/.test(String(out));
+      if (!ok) console.warn('[transcode] this ffmpeg is older than 6.1: converting without read pacing');
+      resolve(ok);
+    });
+  });
+  return readRateSupport;
+}
 const MIN_FREE_BYTES = 2 * 1024 ** 3;
 
 /** Free and total bytes on the disk that holds conversions. */
@@ -86,7 +106,7 @@ export function encoder() {
   }
   return chosen;
 }
-events.on('changed', () => { chosen = null; });
+events.on('changed', () => { chosen = null; readRateSupport = null; });
 
 /** For the setup page: which encoders work here. */
 export async function probeEncoders() {
@@ -96,10 +116,10 @@ export async function probeEncoders() {
   return out;
 }
 
-function buildArgs({ file, start, decision, caps, dir, enc }) {
+function buildArgs({ file, start, decision, caps, dir, enc, pace }) {
   const args = ['-hide_banner', '-loglevel', 'error', '-nostdin'];
   if (!decision.copyVideo) args.push(...preInput(enc));
-  args.push('-readrate', String(READ_RATE), '-readrate_initial_burst', String(READ_BURST_SECONDS));
+  if (pace) args.push('-readrate', String(READ_RATE), '-readrate_initial_burst', String(READ_BURST_SECONDS));
   if (start > 0) args.push('-ss', String(start));
   args.push('-i', file, '-map', '0:v:0');
   if (decision.audioStream) args.push('-map', `0:${decision.audioStream.index}`);
@@ -172,7 +192,7 @@ export async function start({ mediaId, file, start = 0, decision, caps, clientId
   const enc = decision.copyVideo ? null : await encoder();
   let args;
   try {
-    args = buildArgs({ file, start, decision, caps, dir, enc });
+    args = buildArgs({ file, start, decision, caps, dir, enc, pace: await supportsReadRate() });
   } catch (e) {
     fs.rmSync(dir, { recursive: true, force: true });
     throw e;
@@ -215,6 +235,27 @@ export function filePath(id, name) {
   return path.join(s.dir, name);
 }
 
+/** Pause ffmpeg when it's far enough ahead of the player; resume when the player catches up. */
+function pace(s) {
+  if (!CAN_PAUSE || s.exited || s.killed) return;
+  let produced = 0;
+  try {
+    produced = (fs.readFileSync(path.join(s.dir, 'index.m3u8'), 'utf8').match(/#EXTINF/g) || []).length;
+  } catch {
+    return;
+  }
+  const ahead = produced - 1 - Math.max(s.maxSeg, 0);
+  try {
+    if (!s.paused && ahead > PAUSE_AHEAD_SEGMENTS) {
+      s.proc.kill('SIGSTOP');
+      s.paused = true;
+    } else if (s.paused && ahead < RESUME_AHEAD_SEGMENTS) {
+      s.proc.kill('SIGCONT');
+      s.paused = false;
+    }
+  } catch {}
+}
+
 /** Delete segments far behind the furthest one the player has asked for. */
 function prune(s) {
   const upTo = s.maxSeg - KEEP_BEHIND_SEGMENTS;
@@ -233,6 +274,10 @@ export const count = () => sessions.size;
 export function stopAll() {
   for (const id of [...sessions.keys()]) stop(id);
 }
+
+setInterval(() => {
+  for (const s of sessions.values()) pace(s);
+}, 2_000).unref();
 
 setInterval(() => {
   const now = Date.now();
