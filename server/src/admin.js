@@ -263,7 +263,9 @@ async function runTest(kind, b) {
 export async function handle(req, res, url) {
   const p = url.pathname;
   const ip = clientIp(req);
-  const isSetupPage = req.method === 'GET' && (p === '/' || p === '/setup' || p === '/index.html');
+  // HEAD as well as GET (link checkers, curl -I); Node leaves the body off HEAD replies by itself.
+  const read = req.method === 'GET' || req.method === 'HEAD';
+  const isSetupPage = read && (p === '/' || p === '/setup' || p === '/index.html');
 
   if ((isSetupPage || p.startsWith('/admin/')) && !adminAllowed(req)) {
     if (isSetupPage) {
@@ -282,12 +284,12 @@ export async function handle(req, res, url) {
   }
 
   // The browser player (desktop client).
-  if (req.method === 'GET' && (p === '/watch' || p === '/watch/')) {
+  if (read && (p === '/watch' || p === '/watch/')) {
     res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY' });
     res.end(watchHtml());
     return true;
   }
-  if (req.method === 'GET' && p === '/watch/hls.min.js') {
+  if (read && p === '/watch/hls.min.js') {
     res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'max-age=86400' });
     res.end(hlsJsSource());
     return true;
