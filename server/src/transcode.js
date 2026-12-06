@@ -14,9 +14,12 @@ const IDLE_KILL_MS = 90_000;
 
 // Disk: ffmpeg would otherwise convert the whole film as fast as it can (a 10 GB release in a few
 // minutes), filling the disk and hogging Usenet connections. So:
-// - where ffmpeg supports it (6.1+), it reads a minute's burst for a quick start, then 1.5x real time;
 // - it's paused (SIGSTOP) once it's 3 minutes ahead of the furthest segment the player has asked
-//   for, and resumed at 2 minutes (not on Windows, which has no such signal);
+//   for, and resumed at 2 minutes;
+// - Windows has no such signal: there, where ffmpeg supports it (6.1+), it reads a minute's burst
+//   for a quick start, then 1.5x real time (-readrate). Only there: -readrate with real releases'
+//   subtitle tracks slows reading to ~0.2x real time (measured, ffmpeg 8), so with -readrate no
+//   subtitles are written;
 // - segments 10 minutes behind that are deleted. Players restart the conversion for longer
 //   backward seeks.
 const READ_BURST_SECONDS = 60;
@@ -233,7 +236,8 @@ export async function start({ mediaId, file, start = 0, decision, caps, clientId
   const enc = decision.copyVideo ? null : await encoder();
   let args;
   try {
-    args = buildArgs({ file, start, decision, caps, dir, enc, pace: await supportsReadRate(), subtitles });
+    const pace = !CAN_PAUSE && (await supportsReadRate());
+    args = buildArgs({ file, start, decision, caps, dir, enc, pace, subtitles: pace ? [] : subtitles });
   } catch (e) {
     fs.rmSync(dir, { recursive: true, force: true });
     throw e;

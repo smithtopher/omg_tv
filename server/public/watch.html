@@ -905,8 +905,11 @@ function subsMenu(open = $('pccmenu').classList.contains('hide')) {
     ...(SUB.list.length ? [] : [h('div', { class: 'hd' }, 'Subtitles'), h('div', { class: 'it', style: 'padding:7px 10px;color:#8a8294' }, 'None in this release')]),
     ...(SUB.list.length ? [h('div', { class: 'hd' }, 'Subtitles')] : []),
     ...(SUB.list.length ? [item('Off', SUB.chosen == null, () => subsChoose(null))] : []),
-    ...SUB.list.map((t) => item(t.text ? subLabel(t) : `${subLabel(t)} (picture subtitles: can't be shown in a browser)`,
-      SUB.chosen === t.index, () => subsChoose(t.index), !t.text)),
+    ...SUB.list.map((t) => {
+      const missing = t.text && P.info?.mode === 'hls' && !t.url; // a Windows server doesn't write them
+      const why = !t.text ? " (picture subtitles: can't be shown in a browser)" : missing ? ' (not available from this server)' : '';
+      return item(subLabel(t) + why, SUB.chosen === t.index, () => subsChoose(t.index), !t.text || missing);
+    }),
     ...(SUB.list.length ? [h('div', { class: 'hd' }, 'Size')] : []),
     ...(SUB.list.length ? [h('div', { class: 'sizes' }, ...[['s', 'Small'], ['m', 'Medium'], ['l', 'Large']].map(([k, label]) => h('button', {
       class: k === size ? 'on' : '', onclick: () => { store.set('wtflicks.subsize', k); $('psubs').className = k; subsMenu(true); },
