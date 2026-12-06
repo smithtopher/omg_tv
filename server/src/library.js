@@ -153,32 +153,71 @@ export async function probe(file, size) {
 const TEXT_SUBTITLES = new Set(['subrip', 'srt', 'ass', 'ssa', 'webvtt', 'mov_text', 'text']);
 export const isTextSubtitle = (s) => TEXT_SUBTITLES.has(s.codec);
 
-// Decide direct play vs HLS remux/transcode, given what the TV says it can decode.
-export function decide(info, caps) {
+// Languages: files use ISO 639-2 (bibliographic "fre" or terminology "fra"), players send 639-1
+// ("en") or 639-2. Everything is compared as 639-2/T.
+const B2T = { fre: 'fra', ger: 'deu', dut: 'nld', chi: 'zho', cze: 'ces', gre: 'ell', rum: 'ron', baq: 'eus', may: 'msa', per: 'fas',
+  arm: 'hye', geo: 'kat', ice: 'isl', mac: 'mkd', alb: 'sqi', bur: 'mya', slo: 'slk', tib: 'bod', wel: 'cym', scc: 'srp', scr: 'hrv', nob: 'nor', nno: 'nor' };
+const TWO = { en: 'eng', fr: 'fra', de: 'deu', es: 'spa', it: 'ita', pt: 'por', nl: 'nld', sv: 'swe', da: 'dan', no: 'nor', nb: 'nor', nn: 'nor',
+  fi: 'fin', pl: 'pol', ru: 'rus', uk: 'ukr', cs: 'ces', sk: 'slk', tr: 'tur', el: 'ell', hu: 'hun', ro: 'ron', bg: 'bul', hr: 'hrv', sr: 'srp',
+  sl: 'slv', ja: 'jpn', ko: 'kor', zh: 'zho', ar: 'ara', he: 'heb', hi: 'hin', th: 'tha', vi: 'vie', id: 'ind', ms: 'msa', fa: 'fas',
+  ta: 'tam', te: 'tel', ca: 'cat', eu: 'eus', gl: 'glg', is: 'isl', et: 'est', lv: 'lav', lt: 'lit', ga: 'gle', cy: 'cym' };
+export function langCode(l) {
+  if (!l) return null;
+  const c = String(l).toLowerCase().split(/[-_]/)[0];
+  return TWO[c] || B2T[c] || c;
+}
+
+/**
+ * Which audio track to play: one asked for by index, else the listener's language, else a track
+ * titled "Original", else one the player can decode, else the default. Commentaries come last.
+ */
+export function pickAudio(info, caps, { lang = null, index = null } = {}) {
+  const tracks = info.audio || [];
+  if (!tracks.length) return null;
+  if (index != null && index !== '') {
+    const t = tracks.find((a) => a.index === Number(index));
+    if (t) return t;
+  }
+  const want = langCode(lang);
+  const ok = new Set(caps.audio);
+  const score = (a) => (want && langCode(a.language) === want ? 1000 : 0)
+    - (/comment/i.test(a.title || '') ? 500 : 0)
+    + (/original/i.test(a.title || '') ? 100 : 0)
+    + (ok.has(a.codec) ? 20 : 0)
+    + (a.default ? 10 : 0);
+  return tracks.reduce((best, a) => (score(a) > score(best) ? a : best)); // ties: the earlier track
+}
+
+// Decide direct play vs HLS remux/transcode, given what the player can decode and which audio
+// track it should play (prefs: { lang, index }).
+export function decide(info, caps, prefs = {}) {
   const videoOk = new Set(caps.video);
   const audioOk = new Set(caps.audio);
   const v = info.video[0];
-  const audioPick =
-    info.audio.find((a) => a.default && audioOk.has(a.codec)) || info.audio.find((a) => audioOk.has(a.codec)) || null;
-  const anyAudio = info.audio.find((a) => a.default) || info.audio[0] || null;
+  const chosen = pickAudio(info, caps, prefs);
+  // A browser plays a file's default (or first) audio track and can't switch: direct play only if
+  // that's the one we want. The TV app picks the track itself (caps.audioSelect).
+  const browserTrack = info.audio.find((a) => a.default) || info.audio[0] || null;
 
   const containerOk = caps.containers
     ? (caps.containers.includes('mp4') && /mp4|mov/.test(info.formatNames)) || (caps.containers.includes('mkv') && /matroska/.test(info.formatNames))
     : /matroska|webm|mov|mp4/.test(info.formatNames);
   const vOk = v && videoOk.has(v.codec) && (!caps.maxHeight || v.height <= caps.maxHeight);
-  const aOk = !anyAudio || !!audioPick;
+  const aOk = !chosen || audioOk.has(chosen.codec);
+  const trackOk = caps.audioSelect !== false || !chosen || chosen === browserTrack;
 
   const reasons = [];
   if (!containerOk) reasons.push(`container ${info.container}`);
   if (!vOk) reasons.push(`video ${v?.codec} ${v?.height}p`);
-  if (!aOk) reasons.push(`audio ${info.audio.map((a) => a.codec).join('/')}`);
+  if (!aOk) reasons.push(`audio ${chosen.codec}`);
+  if (aOk && !trackOk) reasons.push('audio track choice');
 
-  if (containerOk && vOk && aOk) return { mode: 'direct', reasons };
+  if (containerOk && vOk && aOk && trackOk) return { mode: 'direct', reasons, audioStream: chosen };
   return {
     mode: 'hls',
     reasons,
     copyVideo: !!vOk,
-    audioStream: audioPick || anyAudio,
-    copyAudio: !!audioPick,
+    audioStream: chosen,
+    copyAudio: aOk,
   };
 }

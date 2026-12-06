@@ -1,5 +1,6 @@
 package com.omgtv
 
+import android.app.AlertDialog
 import android.graphics.Color
 import android.os.Bundle
 import android.util.TypedValue
@@ -17,6 +18,8 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -27,6 +30,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import java.util.Locale
 import java.util.UUID
 
 /**
@@ -34,7 +38,18 @@ import java.util.UUID
  *
  * For HLS the server starts ffmpeg at [offset] seconds, so the player's own clock is relative to that.
  * Seeking past what's been transcoded so far restarts the transcode at the target time.
+ *
+ * Audio: the server picks the track (one chosen for this title, else the remembered language, else
+ * the TV's language, else an "Original" one, else the default). The menu key (≡) opens a list of the
+ * file's audio tracks. In direct play ExoPlayer switches by itself; a converted stream carries one
+ * track, so choosing another (or one the TV can't decode) restarts the conversion where we are.
  */
+// ISO 639-2 bibliographic codes (as in many files) to the ones Locale knows.
+private val B2T = mapOf(
+    "fre" to "fra", "ger" to "deu", "dut" to "nld", "chi" to "zho", "cze" to "ces", "gre" to "ell", "rum" to "ron", "baq" to "eus",
+    "may" to "msa", "per" to "fas", "arm" to "hye", "geo" to "kat", "ice" to "isl", "mac" to "mkd", "alb" to "sqi", "slo" to "slk", "wel" to "cym",
+)
+
 @UnstableApi
 class PlayerActivity : ComponentActivity() {
     private lateinit var player: ExoPlayer
@@ -46,6 +61,8 @@ class PlayerActivity : ComponentActivity() {
     private var info: PlayInfo? = null
     private var offset = 0.0 // seconds into the file where the current HLS session starts
     private var triedHlsFallback = false
+    private var chosenAudio: Int? = null // a track picked for this title (server stream index)
+    private var audioHintShown = false
     private var progressJob: Job? = null
     private var osdJob: Job? = null
     private var maintenanceJob: Job? = null
@@ -68,11 +85,19 @@ class PlayerActivity : ComponentActivity() {
             .build()
         player.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) = handleError(error)
+            override fun onTracksChanged(tracks: Tracks) {
+                // Picked in the player's own settings menu: remember that language for next time.
+                if (player.trackSelectionParameters.overrides.keys.any { it.type == C.TRACK_TYPE_AUDIO }) {
+                    tracks.groups.firstOrNull { it.type == C.TRACK_TYPE_AUDIO && it.isSelected }?.getTrackFormat(0)?.language?.let(::saveAudioLang)
+                }
+            }
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_READY) status.visibility = View.GONE
                 if (state == Player.STATE_ENDED) { reportProgress(); finish() }
             }
         })
+
+        preferAudio(audioLang())
 
         view = PlayerView(this).apply {
             player = this@PlayerActivity.player
@@ -145,8 +170,11 @@ class PlayerActivity : ComponentActivity() {
         lifecycleScope.launch {
             try {
                 info?.sessionId?.let { Api.stopHls(it) }
-                val pi = Api.play(mediaId, DeviceCaps.query(), at, clientId, forceHls)
+                val pi = Api.play(mediaId, DeviceCaps.query(), at, clientId, forceHls, chosenAudio, audioLang())
                 info = pi
+                // Direct play: ExoPlayer chooses the track, so point it at the server's pick.
+                val pick = pi.audio.firstOrNull { it.index == pi.audioIndex }
+                preferAudio(pick?.language ?: audioLang())
                 val item = MediaItem.Builder().setUri(pi.url)
                     // HLS "event" playlists look live to ExoPlayer; stop it speeding up to chase the live edge.
                     .setLiveConfiguration(MediaItem.LiveConfiguration.Builder().setMinPlaybackSpeed(1f).setMaxPlaybackSpeed(1f).build())
@@ -160,7 +188,10 @@ class PlayerActivity : ComponentActivity() {
                 }
                 player.prepare()
                 player.playWhenReady = true
-                if (pi.mode == "hls") showOsd("Transcoding on server", 2500)
+                if (pi.audio.size > 1 && !audioHintShown) {
+                    audioHintShown = true
+                    showOsd("Audio: ${pick?.let(::audioLabel) ?: "default"}  ·  press ≡ to change", 5000)
+                } else if (pi.mode == "hls") showOsd("Transcoding on server", 2500)
                 startProgressLoop()
             } catch (e: MaintenanceException) {
                 waitOutMaintenance(e.note) { start(at, forceHls) }
@@ -263,9 +294,84 @@ class PlayerActivity : ComponentActivity() {
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { seekBy(30.0); return true }
                 KeyEvent.KEYCODE_MEDIA_REWIND -> { seekBy(-30.0); return true }
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> { player.playWhenReady = !player.playWhenReady; view.showController(); return true }
+                KeyEvent.KEYCODE_MENU -> { showAudioPicker(); return true }
             }
         }
         return view.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
+    }
+
+    // ---- audio tracks ----
+
+    private val prefs by lazy { getSharedPreferences("omgtv", MODE_PRIVATE) }
+
+    /** The remembered audio language, else the TV's (ISO 639-2, e.g. "eng"). */
+    private fun audioLang(): String = prefs.getString("audioLang", null)
+        ?: runCatching { Locale.getDefault().isO3Language }.getOrNull()?.takeIf { it.isNotEmpty() } ?: "eng"
+
+    private fun saveAudioLang(lang: String) = prefs.edit().putString("audioLang", lang).apply()
+
+    /** Tell ExoPlayer which language to choose, dropping any manual pick from the previous stream. */
+    private fun preferAudio(lang: String) {
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .setPreferredAudioLanguage(lang)
+            .build()
+    }
+
+    private fun audioLabel(a: AudioTrack): String {
+        val code = a.language?.lowercase()?.let { B2T[it] ?: it }
+        val name = code?.takeIf { it != "und" }?.let { runCatching { Locale(it).getDisplayLanguage(Locale.getDefault()) }.getOrNull() }
+            ?.takeIf { it.isNotBlank() && !it.equals(code, true) }?.replaceFirstChar { it.uppercase() }
+        val title = a.title?.trim().orEmpty()
+        val main = when {
+            name == null -> title.ifEmpty { "Track ${a.index}" }
+            title.isEmpty() || title.equals(name, true) -> name
+            title.contains(name, true) -> title
+            else -> "$name ($title)"
+        }
+        val ch = when (a.channels) { 0 -> ""; 1 -> "Mono"; 2 -> "Stereo"; else -> "${a.channels - 1}.1" }
+        return listOf(main, ch, if (!a.decodable) "converted on the server" else "").filter { it.isNotEmpty() }.joinToString(" · ")
+    }
+
+    /** The audio track playing now, as an index into info.audio. */
+    private fun playingAudio(pi: PlayInfo): Int {
+        if (pi.mode == "direct") {
+            val groups = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+            val sel = groups.indexOfFirst { it.isSelected }
+            if (groups.size == pi.audio.size && sel >= 0) return sel
+        }
+        return pi.audio.indexOfFirst { it.index == pi.audioIndex }
+    }
+
+    private fun showAudioPicker() {
+        val pi = info ?: return
+        if (pi.audio.size < 2) { showOsd("This release has one audio track", 2500); return }
+        val current = playingAudio(pi)
+        AlertDialog.Builder(this)
+            .setTitle("Audio")
+            .setSingleChoiceItems(pi.audio.map(::audioLabel).toTypedArray(), current) { dialog, which ->
+                dialog.dismiss()
+                if (which != current) chooseAudio(pi, which)
+            }
+            .show()
+    }
+
+    private fun chooseAudio(pi: PlayInfo, which: Int) {
+        val track = pi.audio[which]
+        track.language?.let(::saveAudioLang)
+        chosenAudio = track.index
+        val groups = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO }
+        if (pi.mode == "direct" && track.decodable && groups.size == pi.audio.size) {
+            // ExoPlayer has every track of the file: switch in place (tracks are in file order).
+            player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+                .setOverrideForType(TrackSelectionOverride(groups[which].mediaTrackGroup, 0))
+                .build()
+            showOsd("Audio: ${audioLabel(track)}", 2500)
+            return
+        }
+        // A converted stream carries one track, and the TV can't decode some: ask the server.
+        showOsd("Switching audio…", 3000)
+        start(pendingTarget ?: currentAbs())
     }
 
     private fun showOsd(text: String, ms: Long) {

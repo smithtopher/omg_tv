@@ -160,7 +160,7 @@
       <span class="time" id="ptime">0:00 / 0:00</span>
       <span style="flex:1"></span>
       <button id="pstartover" class="hide">Start over</button>
-      <button id="pcc" class="hide" title="Subtitles (C)" aria-haspopup="true">CC</button>
+      <button id="pcc" class="hide" title="Audio and subtitles (C: subtitles on/off)" aria-haspopup="true">CC</button>
       <button id="pfull" title="Full screen (F)">⛶</button>
     </div>
   </div>
@@ -209,7 +209,8 @@ const CAPS = (() => {
   if (ok('audio/mp4; codecs="ec-3"')) audio.push('eac3');
   const px = Math.max(screen.width, screen.height) * (window.devicePixelRatio || 1);
   // H.264 only: HEVC support in browsers is patchy, so the server converts it (and prefers H.264 releases).
-  return `video=h264&audio=${audio.join(',')}&maxHeight=${px >= 3000 ? 2160 : 1080}&containers=mp4`;
+  // audioSelect=0: a browser can't switch audio tracks in a file it plays directly.
+  return `video=h264&audio=${audio.join(',')}&maxHeight=${px >= 3000 ? 2160 : 1080}&containers=mp4&audioSelect=0`;
 })();
 
 class NeedsPairing extends Error {}
@@ -486,7 +487,7 @@ function openPlayer(name, release) {
   $('pstartover').classList.add('hide');
   P.el.classList.remove('hide', 'idle');
   document.body.style.overflow = 'hidden';
-  P.triedHls = false; P.info = null; P.offset = 0; P.pending = null; P.forceHls = false;
+  P.triedHls = false; P.info = null; P.offset = 0; P.pending = null; P.forceHls = false; P.audioIndex = null;
   SUB.chosen = undefined; // a new title: pick from the saved preference
   subsMenu(false);
   $('pcc').classList.add('hide');
@@ -540,7 +541,7 @@ async function start(at, forceHls = P.forceHls) {
   pstatus(P.info ? `Loading ${fmtTime(at)}…` : $('pstatus').textContent);
   let pi;
   try {
-    pi = await api('POST', `/api/media/${P.mediaId}/play?${CAPS}`, { start: at, clientId, forceHls }, { timeout: 120000 });
+    pi = await api('POST', `/api/media/${P.mediaId}/play?${CAPS}`, { start: at, clientId, forceHls, audio: P.audioIndex, audioLang: audioPref() }, { timeout: 120000 });
   } catch (e) {
     if (e instanceof Maintenance) { M.resume ??= () => { P.info = null; P.triedHls = false; start(at); }; return; }
     if (seq === startSeq) pstatus(`Playback failed\n\n${e.message}`);
@@ -795,7 +796,9 @@ function subsTrack() {
 /** A new playback session (start, seek, resume): list the tracks and reload the chosen one. */
 function subsSession(pi) {
   SUB.list = pi.subtitles || [];
-  $('pcc').classList.toggle('hide', !SUB.list.length);
+  const audios = (pi.audio || []).length;
+  $('pcc').classList.toggle('hide', !SUB.list.length && audios < 2);
+  $('pcc').textContent = audios > 1 ? (SUB.list.length ? 'Audio · CC' : 'Audio') : 'CC';
   if (SUB.chosen === undefined) SUB.chosen = subsFromPref();
   $('pcc').classList.toggle('on', SUB.chosen != null);
   const t = SUB.list.find((x) => x.index === SUB.chosen);
@@ -850,6 +853,25 @@ async function subsPoll() {
   } catch {} finally { SUB.busy = false; }
 }
 
+// ---- audio tracks ----
+// The server picks the track: the one chosen here for this title, else the remembered language
+// (else the browser's), else an "Original" one, else the default. A converted stream carries one
+// track, so switching restarts it where we are (a few seconds).
+const audioPref = () => store.get('wtflicks.audio') || navigator.language || 'en';
+function audioLabel(a) {
+  const ch = a.channels === 1 ? 'Mono' : a.channels === 2 ? 'Stereo' : a.channels ? `${a.channels - 1}.1` : '';
+  return [subLabel({ ...a, forced: false, hi: false }), ch].filter(Boolean).join(' · ');
+}
+function audioChoose(index) {
+  subsMenu(false);
+  if (!P.info || index === P.info.audioIndex) return;
+  const a = (P.info.audio || []).find((x) => x.index === index);
+  if (a?.language) store.set('wtflicks.audio', a.language);
+  P.audioIndex = index;
+  pstatus('Switching audio…');
+  start(P.pending ?? abs());
+}
+
 /** index: a track's stream index, or null for off. */
 function subsChoose(index) {
   SUB.chosen = index;
@@ -876,15 +898,19 @@ function subsMenu(open = $('pccmenu').classList.contains('hide')) {
   const item = (label, on, onclick, disabled) => h('button', { class: 'it', role: 'menuitemradio', 'aria-checked': String(on), disabled, onclick },
     h('span', { class: 'ck' }, on ? '✓' : ''), label);
   const size = subSize();
+  const audio = P.info?.audio || [];
   menu.replaceChildren(
-    h('div', { class: 'hd' }, 'Subtitles'),
-    item('Off', SUB.chosen == null, () => subsChoose(null)),
+    ...(audio.length > 1 ? [h('div', { class: 'hd' }, 'Audio'),
+      ...audio.map((a) => item(audioLabel(a), a.index === P.info.audioIndex, () => audioChoose(a.index)))] : []),
+    ...(SUB.list.length ? [] : [h('div', { class: 'hd' }, 'Subtitles'), h('div', { class: 'it', style: 'padding:7px 10px;color:#8a8294' }, 'None in this release')]),
+    ...(SUB.list.length ? [h('div', { class: 'hd' }, 'Subtitles')] : []),
+    ...(SUB.list.length ? [item('Off', SUB.chosen == null, () => subsChoose(null))] : []),
     ...SUB.list.map((t) => item(t.text ? subLabel(t) : `${subLabel(t)} (picture subtitles: can't be shown in a browser)`,
       SUB.chosen === t.index, () => subsChoose(t.index), !t.text)),
-    h('div', { class: 'hd' }, 'Size'),
-    h('div', { class: 'sizes' }, ...[['s', 'Small'], ['m', 'Medium'], ['l', 'Large']].map(([k, label]) => h('button', {
+    ...(SUB.list.length ? [h('div', { class: 'hd' }, 'Size')] : []),
+    ...(SUB.list.length ? [h('div', { class: 'sizes' }, ...[['s', 'Small'], ['m', 'Medium'], ['l', 'Large']].map(([k, label]) => h('button', {
       class: k === size ? 'on' : '', onclick: () => { store.set('wtflicks.subsize', k); $('psubs').className = k; subsMenu(true); },
-    }, label))),
+    }, label)))] : []),
   );
 }
 $('pcc').onclick = (e) => { e.stopPropagation(); subsMenu(); };

@@ -51,6 +51,8 @@ function parseCaps(q) {
     maxHeight: Number(q.get('maxHeight') || DEFAULT_CAPS.maxHeight),
     // Browsers only play MP4 directly; the TV app plays MKV too (and doesn't send this).
     containers: q.get('containers') ? q.get('containers').split(',') : null,
+    // Can the player choose among a direct-play file's audio tracks? Browsers can't (they send 0).
+    audioSelect: q.get('audioSelect') !== '0',
   };
 }
 
@@ -222,7 +224,7 @@ route('POST', '/api/media/(\\w+)/play', async ({ m, q, body, req }) => {
   const item = mediaOr404(m[1]);
   const caps = parseCaps(q);
   const info = await library.probe(item.path, item.size);
-  const decision = library.decide(info, caps);
+  const decision = library.decide(info, caps, { lang: body.audioLang, index: body.audio });
   const startAt = Number(body.start || 0);
   const forceHls = body.forceHls === true;
   // Every subtitle track, so players can list them; `url` once there's a file to load (converted
@@ -230,12 +232,19 @@ route('POST', '/api/media/(\\w+)/play', async ({ m, q, body, req }) => {
   const subtitleTracks = (info.subtitles || []).map((t) => ({
     index: t.index, codec: t.codec, language: t.language, title: t.title, forced: !!t.forced, hi: !!t.hi, text: library.isTextSubtitle(t), url: null,
   }));
+  // Every audio track, and which one plays (direct play: the one the player should select).
+  const audio = {
+    audio: (info.audio || []).map((a) => ({
+      index: a.index, codec: a.codec, language: a.language, title: a.title, channels: a.channels, default: !!a.default, decodable: caps.audio.includes(a.codec),
+    })),
+    audioIndex: decision.audioStream?.index ?? null,
+  };
   if (decision.mode === 'direct' && !forceHls) {
     const ext = item.stream ? `.${item.container}` : path.extname(item.path);
-    return { mode: 'direct', url: `/media/${item.id}/file${ext}`, start: startAt, duration: info.duration, subtitles: subtitleTracks };
+    return { mode: 'direct', url: `/media/${item.id}/file${ext}`, start: startAt, duration: info.duration, subtitles: subtitleTracks, ...audio };
   }
   const d = decision.mode === 'direct'
-    ? { copyVideo: true, copyAudio: true, audioStream: info.audio.find((a) => a.default) || info.audio[0] }
+    ? { copyVideo: true, copyAudio: true, audioStream: decision.audioStream }
     : decision;
   const r = await hls.start({
     mediaId: item.id, file: item.path, start: startAt, decision: d, caps, clientId: body.clientId, owner: req.device?.id || req.clientIp,
@@ -244,7 +253,7 @@ route('POST', '/api/media/(\\w+)/play', async ({ m, q, body, req }) => {
   for (const t of subtitleTracks) t.url = r.subtitles.find((x) => x.index === t.index)?.url || null;
   return {
     mode: 'hls', url: r.playlist, sessionId: r.sessionId, start: r.start, subtitleStart: r.subtitleStart,
-    duration: info.duration, reasons: decision.reasons, subtitles: subtitleTracks,
+    duration: info.duration, reasons: decision.reasons, subtitles: subtitleTracks, ...audio,
   };
 });
 

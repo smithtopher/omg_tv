@@ -65,7 +65,13 @@ data class Media(
 data class QueueItem(val id: String, val name: String, val status: String, val percent: Int, val timeLeft: String, val sizeMb: Double)
 data class HistoryItem(val id: String, val name: String, val status: String, val failMessage: String?)
 data class Downloads(val speed: String, val paused: Boolean, val queue: List<QueueItem>, val history: List<HistoryItem>)
-data class PlayInfo(val mode: String, val url: String, val start: Double, val duration: Double, val sessionId: String?)
+/** An audio track of the file being played (index: the server's stream index). */
+data class AudioTrack(val index: Int, val language: String?, val title: String?, val codec: String, val channels: Int, val decodable: Boolean)
+
+data class PlayInfo(
+    val mode: String, val url: String, val start: Double, val duration: Double, val sessionId: String?,
+    val audio: List<AudioTrack> = emptyList(), val audioIndex: Int? = null,
+)
 
 open class ApiException(msg: String) : Exception(msg)
 
@@ -293,9 +299,22 @@ object Api {
     suspend fun deleteDownload(id: String, files: Boolean) = request("DELETE", "/api/downloads/$id?files=${if (files) 1 else 0}")
     suspend fun setPaused(paused: Boolean) = request("POST", if (paused) "/api/downloads/pause" else "/api/downloads/resume")
 
-    suspend fun play(id: String, caps: String, start: Double, clientId: String, forceHls: Boolean = false): PlayInfo {
-        val j = request("POST", "/api/media/$id/play?$caps", JSONObject().put("start", start).put("clientId", clientId).put("forceHls", forceHls))
-        return PlayInfo(j.getString("mode"), abs(j.getString("url")), j.optDouble("start", 0.0), j.optDouble("duration", 0.0), j.optStr("sessionId"))
+    /**
+     * Start playback. `audio`: a track chosen for this title (server stream index); `audioLang`: the
+     * listener's language, which the server uses to pick the track otherwise.
+     */
+    suspend fun play(id: String, caps: String, start: Double, clientId: String, forceHls: Boolean = false, audio: Int? = null, audioLang: String? = null): PlayInfo {
+        val body = JSONObject().put("start", start).put("clientId", clientId).put("forceHls", forceHls)
+        if (audio != null) body.put("audio", audio)
+        if (audioLang != null) body.put("audioLang", audioLang)
+        val j = request("POST", "/api/media/$id/play?$caps", body)
+        val tracks = j.optJSONArray("audio")?.objects()?.map {
+            AudioTrack(it.getInt("index"), it.optStr("language"), it.optStr("title"), it.optString("codec"), it.optInt("channels"), it.optBoolean("decodable", true))
+        } ?: emptyList()
+        return PlayInfo(
+            j.getString("mode"), abs(j.getString("url")), j.optDouble("start", 0.0), j.optDouble("duration", 0.0), j.optStr("sessionId"),
+            tracks, j.optIntOrNull("audioIndex"),
+        )
     }
 
     suspend fun stopHls(sessionId: String) = runCatching { request("DELETE", "/api/hls/$sessionId") }
@@ -359,7 +378,8 @@ object DeviceCaps {
             }
         }
         if (video.isEmpty()) video += "h264"
-        return "video=${video.joinToString(",")}&audio=${audio.joinToString(",")}&maxHeight=$maxHeight".also { cached = it }
+        // audioSelect=1: ExoPlayer can pick among a direct-play file's audio tracks itself.
+        return "video=${video.joinToString(",")}&audio=${audio.joinToString(",")}&maxHeight=$maxHeight&audioSelect=1".also { cached = it }
     }
 }
 
