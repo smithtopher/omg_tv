@@ -139,11 +139,19 @@ export async function probe(file, size) {
       })),
     subtitles: streams
       .filter((s) => s.codec_type === 'subtitle')
-      .map((s) => ({ index: s.index, codec: s.codec_name, language: s.tags?.language || null, title: s.tags?.title || null })),
+      .map((s) => ({
+        index: s.index, codec: s.codec_name, language: s.tags?.language || null, title: s.tags?.title || null,
+        forced: !!s.disposition?.forced, hi: !!s.disposition?.hearing_impaired,
+      })),
   };
   probeCache.set(key, info);
   return info;
 }
+
+// Subtitles a browser can show once converted to WebVTT. Picture-based ones (PGS, VobSub) would
+// need burning into the video, which means converting it.
+const TEXT_SUBTITLES = new Set(['subrip', 'srt', 'ass', 'ssa', 'webvtt', 'mov_text', 'text']);
+export const isTextSubtitle = (s) => TEXT_SUBTITLES.has(s.codec);
 
 // Decide direct play vs HLS remux/transcode, given what the TV says it can decode.
 export function decide(info, caps) {

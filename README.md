@@ -94,7 +94,9 @@ network, or click **Watch in this browser** on the setup page. Nothing to instal
 sign in with your email and code (or just open it in a browser that's signed in to the setup page).
 
 It has the same Home / Films / TV / Search as the TV app, resume points shared with the TV, and a
-player with seeking (←/→ 10 s, Space, F for full screen). Browsers can't play MKV files or DTS/AC-3
+player with seeking (←/→ 10 s, Space, F for full screen) and subtitles (**CC**, or C): the
+release's own text subtitles, off until you choose a track, then remembered in that browser with
+the size you pick. Picture-based subtitles (PGS, VobSub) can't be shown in a browser. Browsers can't play MKV files or DTS/AC-3
 sound, so the server repackages those on the fly (the video is copied, only the sound is converted,
 which is light work); anything the browser can't decode at all is converted with ffmpeg.
 

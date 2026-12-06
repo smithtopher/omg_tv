@@ -97,6 +97,21 @@
   #player .time { font-variant-numeric: tabular-nums; color: #ddd; font-size: 14px }
   #player .badge { font-size: 12px; color: var(--acc2); border: 1px solid #ff8a1e66; border-radius: 99px; padding: 1px 9px }
   #player.idle .top, #player.idle .ctl { opacity: 0 } #player.idle { cursor: none }
+  /* subtitles: drawn here (not by the browser) so they can move up out of the controls' way */
+  #psubs { position: absolute; left: 6%; right: 6%; bottom: 6%; text-align: center; pointer-events: none; transition: bottom .25s; display: grid; gap: .2em; justify-items: center }
+  #player:not(.idle) #psubs { bottom: 112px }
+  #psubs > div { background: #000b; color: #fff; padding: .12em .45em; border-radius: 4px; line-height: 1.3; white-space: pre-line; font-weight: 500; text-shadow: 0 1px 2px #000 }
+  #psubs.s { font-size: clamp(14px, 2.7vmin, 30px) } #psubs.m { font-size: clamp(16px, 3.7vmin, 42px) } #psubs.l { font-size: clamp(19px, 5vmin, 58px) }
+  #player .row button.on { color: var(--acc); border-color: var(--acc) }
+  .ccmenu { position: absolute; right: 22px; bottom: 96px; width: min(340px, calc(100vw - 44px)); max-height: min(60vh, 480px); overflow: auto;
+            background: #17121ff2; border: 1px solid var(--line); border-radius: 12px; padding: 8px; z-index: 2; box-shadow: 0 8px 30px #000a }
+  .ccmenu .hd { color: var(--mute); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; padding: 6px 10px 4px }
+  .ccmenu button.it { display: flex; width: 100%; text-align: left; background: none; border: 0; border-radius: 8px; padding: 7px 10px; gap: 8px }
+  .ccmenu button.it:hover:not(:disabled) { background: #ffffff14 }
+  .ccmenu button.it:disabled { color: #8a8294; cursor: default }
+  .ccmenu button.it .ck { width: 1em; color: var(--acc) }
+  .ccmenu .sizes { display: flex; gap: 6px; padding: 4px 10px 6px } .ccmenu .sizes button { flex: 1; padding: 5px }
+  .ccmenu .sizes button.on { border-color: var(--acc); color: var(--acc) }
 
   #trailer { position: fixed; inset: 0; z-index: 25; background: #000d; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px }
   #trailer .box { width: min(1280px, 100%, (100vh - 110px) * 16 / 9); aspect-ratio: 16/9; background: #000; border-radius: 10px; overflow: hidden; box-shadow: 0 10px 50px #000 }
@@ -129,6 +144,7 @@
 
 <div id="player" class="hide">
   <video id="video" playsinline></video>
+  <div id="psubs" class="m" aria-live="off"></div>
   <div class="status" id="pstatus"></div>
   <div class="top">
     <button id="pclose" title="Back (Esc)">← Back</button>
@@ -144,9 +160,11 @@
       <span class="time" id="ptime">0:00 / 0:00</span>
       <span style="flex:1"></span>
       <button id="pstartover" class="hide">Start over</button>
+      <button id="pcc" class="hide" title="Subtitles (C)" aria-haspopup="true">CC</button>
       <button id="pfull" title="Full screen (F)">⛶</button>
     </div>
   </div>
+  <div id="pccmenu" class="ccmenu hide" role="menu"></div>
 </div>
 
 <div id="trailer" class="hide" role="dialog" aria-label="Trailer">
@@ -468,7 +486,10 @@ function openPlayer(name, release) {
   $('pstartover').classList.add('hide');
   P.el.classList.remove('hide', 'idle');
   document.body.style.overflow = 'hidden';
-  P.triedHls = false; P.info = null; P.offset = 0; P.pending = null;
+  P.triedHls = false; P.info = null; P.offset = 0; P.pending = null; P.forceHls = false;
+  SUB.chosen = undefined; // a new title: pick from the saved preference
+  subsMenu(false);
+  $('pcc').classList.add('hide');
   wake();
 }
 
@@ -503,13 +524,14 @@ async function playMedia(item) {
 }
 
 function teardown() {
+  subsClear();
   if (P.hls) { P.hls.destroy(); P.hls = null; }
   video.removeAttribute('src');
   video.load();
 }
 
 let startSeq = 0;
-async function start(at, forceHls = false) {
+async function start(at, forceHls = P.forceHls) {
   clearTimeout(P.restartTimer);
   const seq = ++startSeq;
   const old = P.info?.sessionId;
@@ -528,6 +550,7 @@ async function start(at, forceHls = false) {
   if (P.el.classList.contains('hide')) { if (pi.sessionId) api('DELETE', `/api/hls/${pi.sessionId}`).catch(() => {}); return; }
   teardown();
   P.info = pi;
+  subsSession(pi);
   $('pbadge').classList.toggle('hide', pi.mode !== 'hls');
   if (pi.mode === 'direct') {
     P.offset = 0;
@@ -660,7 +683,10 @@ $('trailer').addEventListener('click', (e) => { if (e.target.id === 'trailer') c
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('trailer').classList.contains('hide')) closeTrailer(); });
 $('pstartover').onclick = () => { $('pstartover').classList.add('hide'); seekTo(0); };
 $('pfull').onclick = () => (document.fullscreenElement ? document.exitFullscreen() : P.el.requestFullscreen()).catch(() => {});
-video.addEventListener('click', () => (video.paused ? video.play() : video.pause()));
+video.addEventListener('click', () => {
+  if (!$('pccmenu').classList.contains('hide')) return; // this click just closes the subtitle menu
+  video.paused ? video.play() : video.pause();
+});
 video.addEventListener('dblclick', () => $('pfull').click());
 video.addEventListener('timeupdate', updateTime);
 video.addEventListener('play', updateTime);
@@ -676,14 +702,14 @@ video.addEventListener('error', () => {
   if (M.on) return;
   checkMaintenance();
   // The browser couldn't decode the file after all: ask the server to convert it.
-  if (P.info?.mode === 'direct' && !P.triedHls) { P.triedHls = true; start(abs(), true); return; }
+  if (P.info?.mode === 'direct' && !P.triedHls) { P.triedHls = true; P.forceHls = true; start(abs()); return; }
   if (P.info) pstatus(`Playback error (${video.error?.message || video.error?.code || 'unknown'})`);
 });
 
 function wake() {
   P.el.classList.remove('idle');
   clearTimeout(P.idleTimer);
-  P.idleTimer = setTimeout(() => { if (!video.paused) P.el.classList.add('idle'); }, 3000);
+  P.idleTimer = setTimeout(() => { if (!video.paused && $('pccmenu').classList.contains('hide')) P.el.classList.add('idle'); }, 3000);
 }
 P.el.addEventListener('mousemove', wake);
 document.addEventListener('keydown', (e) => {
@@ -693,6 +719,8 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'ArrowLeft' || k === 'j') { e.preventDefault(); seekTo((P.pending ?? abs()) - 10); }
   else if (k === 'ArrowRight' || k === 'l') { e.preventDefault(); seekTo((P.pending ?? abs()) + 10); }
   else if (k === 'f') $('pfull').click();
+  else if (k === 'c') subsToggle();
+  else if (k === 'Escape' && !$('pccmenu').classList.contains('hide')) subsMenu(false);
   else if (k === 'Escape' && !document.fullscreenElement) closePlayer();
   else return;
   wake();
@@ -703,6 +731,165 @@ window.addEventListener('beforeunload', () => {
   if (d > 0) fetch(`/api/media/${P.mediaId}/progress`, { method: 'POST', keepalive: true, headers: { 'X-Token': token, 'Content-Type': 'application/json' }, body: JSON.stringify({ position: abs(), duration: d }) });
   if (P.info?.sessionId) fetch(`/api/hls/${P.info.sessionId}`, { method: 'DELETE', keepalive: true, headers: { 'X-Token': token } });
 });
+
+// ---- subtitles ----
+// The server writes each text subtitle track of a converted stream to its own growing WebVTT file.
+// We read new bytes every few seconds into a hidden text track (the browser times the cues) and
+// draw the active cues in #psubs. Off until chosen; the choice (language, track title) and the
+// size are remembered in this browser. A direct-play file is switched to a converted stream
+// (cheap: the video is copied) when subtitles are turned on.
+const SUB = { list: [], chosen: undefined, track: null, url: null, loaded: 0, buf: '', dec: null, timer: null, shift: 0 };
+const SUB_POLL_MS = 5000;
+const B2T = { fre: 'fra', ger: 'deu', dut: 'nld', chi: 'zho', cze: 'ces', gre: 'ell', rum: 'ron', baq: 'eus', may: 'msa', per: 'fas',
+  arm: 'hye', geo: 'kat', ice: 'isl', mac: 'mkd', alb: 'sqi', bur: 'mya', slo: 'slk', tib: 'bod', wel: 'cym', scc: 'srp', scr: 'hrv' };
+const langCode = (l) => (l ? B2T[l.toLowerCase()] || l.toLowerCase() : null);
+const langNames = (() => { try { return new Intl.DisplayNames([navigator.language, 'en'], { type: 'language' }); } catch { return null; } })();
+function langName(l) {
+  const c = langCode(l);
+  if (!c || c === 'und') return null;
+  try { const n = langNames?.of(c); return n && n.toLowerCase() !== c ? n : l; } catch { return l; }
+}
+function subLabel(t) {
+  const name = langName(t.language);
+  const title = (t.title || '').trim();
+  let s = !name ? title || `Track ${t.index}`
+    : !title || title.toLowerCase() === name.toLowerCase() ? name
+    : title.toLowerCase().includes(name.toLowerCase()) ? title : `${name} (${title})`;
+  if (t.forced && !/forced/i.test(s)) s += ' · forced';
+  if (t.hi && !/sdh|\bcc\b|hearing/i.test(s)) s += ' · SDH';
+  return s;
+}
+const subPref = () => { try { return JSON.parse(store.get('wtflicks.subs') || 'null'); } catch { return null; } };
+const subSize = () => store.get('wtflicks.subsize') || 'm';
+$('psubs').className = subSize();
+
+/** The remembered choice applied to this title's tracks: same language, the same kind of track if there is one. */
+function subsFromPref() {
+  const pref = subPref();
+  if (!pref) return null;
+  const same = SUB.list.filter((t) => t.text && langCode(t.language) === langCode(pref.lang));
+  const pick = same.find((t) => (t.title || '') === (pref.title || '') && !!t.forced === !!pref.forced)
+    || same.find((t) => !t.forced && !!t.hi === !!pref.hi) || same.find((t) => !t.forced) || same[0];
+  return pick ? pick.index : null;
+}
+
+function subsClear() {
+  clearInterval(SUB.timer);
+  SUB.timer = null; SUB.url = null; SUB.loaded = 0; SUB.buf = ''; SUB.dec = null;
+  const tr = SUB.track;
+  if (tr?.cues) while (tr.cues.length) tr.removeCue(tr.cues[0]);
+  $('psubs').replaceChildren();
+}
+
+function subsTrack() {
+  if (!SUB.track) {
+    SUB.track = video.addTextTrack('subtitles', 'WTFlicks', 'und');
+    SUB.track.addEventListener('cuechange', () => {
+      $('psubs').replaceChildren(...[...(SUB.track.activeCues || [])].map((c) => h('div', {}, c.getCueAsHTML())));
+    });
+  }
+  SUB.track.mode = 'hidden'; // timed by the browser, drawn by us
+  return SUB.track;
+}
+
+/** A new playback session (start, seek, resume): list the tracks and reload the chosen one. */
+function subsSession(pi) {
+  SUB.list = pi.subtitles || [];
+  $('pcc').classList.toggle('hide', !SUB.list.length);
+  if (SUB.chosen === undefined) SUB.chosen = subsFromPref();
+  $('pcc').classList.toggle('on', SUB.chosen != null);
+  const t = SUB.list.find((x) => x.index === SUB.chosen);
+  if (!t) return;
+  if (t.url) return subsLoad(t);
+  // Direct play: subtitles need the converted stream. Switch over where we are.
+  if (pi.mode === 'direct' && !P.forceHls) {
+    P.forceHls = true;
+    pstatus('Loading subtitles…');
+    if (video.readyState >= 1) start(abs());
+    else video.addEventListener('loadedmetadata', () => start(abs()), { once: true }); // after the resume seek
+  }
+}
+
+function subsLoad(t) {
+  subsClear();
+  subsTrack();
+  SUB.url = t.url;
+  SUB.dec = new TextDecoder();
+  // Cue times count from where the conversion was asked to start; the video from its first keyframe.
+  SUB.shift = (P.info.subtitleStart ?? P.info.start ?? 0) - (P.info.start ?? 0);
+  subsPoll();
+  SUB.timer = setInterval(subsPoll, SUB_POLL_MS);
+}
+
+const vttTime = (s) => s.split(':').reduce((a, x) => a * 60 + Number(x), 0);
+async function subsPoll() {
+  const url = SUB.url;
+  if (!url || SUB.busy) return;
+  SUB.busy = true;
+  try {
+    const r = await fetch(url, { headers: { 'X-Token': token, Range: `bytes=${SUB.loaded}-` } });
+    if (url !== SUB.url || r.status === 416 || !r.ok) return; // 416: nothing new yet
+    const bytes = new Uint8Array(await r.arrayBuffer());
+    if (url !== SUB.url) return;
+    if (r.status === 200 && SUB.loaded) { subsLoad(SUB.list.find((x) => x.url === url)); return; } // range ignored: start over
+    SUB.loaded += bytes.length;
+    SUB.buf += SUB.dec.decode(bytes, { stream: true }).replace(/\r/g, '');
+    const end = SUB.buf.lastIndexOf('\n\n'); // only whole cues; the rest waits for more bytes
+    if (end < 0) return;
+    const done = SUB.buf.slice(0, end);
+    SUB.buf = SUB.buf.slice(end + 2);
+    for (const block of done.split(/\n{2,}/)) {
+      const lines = block.split('\n');
+      const i = lines.findIndex((l) => l.includes('-->'));
+      // Cues from before the conversion's start have negative times: they don't match, and are skipped.
+      const m = i >= 0 && lines[i].match(/^\s*((?:\d+:)?\d+:\d+\.\d+)\s+-->\s+((?:\d+:)?\d+:\d+\.\d+)/);
+      const text = m && lines.slice(i + 1).join('\n').trim();
+      if (!text) continue;
+      try { SUB.track.addCue(new VTTCue(vttTime(m[1]) + SUB.shift, vttTime(m[2]) + SUB.shift, text)); } catch {}
+    }
+  } catch {} finally { SUB.busy = false; }
+}
+
+/** index: a track's stream index, or null for off. */
+function subsChoose(index) {
+  SUB.chosen = index;
+  const t = SUB.list.find((x) => x.index === index);
+  store.set('wtflicks.subs', t ? JSON.stringify({ lang: t.language, title: t.title || '', hi: !!t.hi, forced: !!t.forced }) : null);
+  $('pcc').classList.toggle('on', !!t);
+  subsMenu(false);
+  if (!t) return subsClear();
+  if (t.url) return subsLoad(t);
+  if (P.info) subsSession(P.info); // direct play: switch to the converted stream
+}
+
+function subsToggle() {
+  if (!SUB.list.length) return;
+  if (SUB.chosen != null) return subsChoose(null);
+  const pick = subsFromPref() ?? SUB.list.find((t) => t.text && !t.forced)?.index ?? SUB.list.find((t) => t.text)?.index;
+  if (pick != null) subsChoose(pick);
+}
+
+function subsMenu(open = $('pccmenu').classList.contains('hide')) {
+  const menu = $('pccmenu');
+  menu.classList.toggle('hide', !open);
+  if (!open) return;
+  const item = (label, on, onclick, disabled) => h('button', { class: 'it', role: 'menuitemradio', 'aria-checked': String(on), disabled, onclick },
+    h('span', { class: 'ck' }, on ? '✓' : ''), label);
+  const size = subSize();
+  menu.replaceChildren(
+    h('div', { class: 'hd' }, 'Subtitles'),
+    item('Off', SUB.chosen == null, () => subsChoose(null)),
+    ...SUB.list.map((t) => item(t.text ? subLabel(t) : `${subLabel(t)} (picture subtitles: can't be shown in a browser)`,
+      SUB.chosen === t.index, () => subsChoose(t.index), !t.text)),
+    h('div', { class: 'hd' }, 'Size'),
+    h('div', { class: 'sizes' }, ...[['s', 'Small'], ['m', 'Medium'], ['l', 'Large']].map(([k, label]) => h('button', {
+      class: k === size ? 'on' : '', onclick: () => { store.set('wtflicks.subsize', k); $('psubs').className = k; subsMenu(true); },
+    }, label))),
+  );
+}
+$('pcc').onclick = (e) => { e.stopPropagation(); subsMenu(); };
+// Clicks outside close the menu (composedPath: a size button is replaced as it's clicked).
+document.addEventListener('click', (e) => { if (!e.composedPath().includes($('pccmenu'))) subsMenu(false); });
 
 // ---- start ----
 let SAB = false;

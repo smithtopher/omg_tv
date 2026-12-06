@@ -116,7 +116,36 @@ export async function probeEncoders() {
   return out;
 }
 
-function buildArgs({ file, start, decision, caps, dir, enc, pace }) {
+// Text subtitles come out of the same ffmpeg run as the video, one growing WebVTT file per track
+// (sub<stream index>.vtt): no extra reading from Usenet, and switching tracks needs no restart.
+// Cue times are "source time - start": each file would otherwise be shifted on its own to start at
+// zero, and tracks would disagree. Cues from before the start come out with negative times; the
+// player skips them. Capped, though even 40 tracks cost only a few MB and ~1% more CPU.
+const MAX_SUBTITLE_TRACKS = 50;
+
+function subtitleArgs(subtitles, dir) {
+  return subtitles.slice(0, MAX_SUBTITLE_TRACKS).flatMap((s) => [
+    '-map', `0:${s.index}`, '-c:s', 'webvtt', '-avoid_negative_ts', 'disabled', '-flush_packets', '1', '-f', 'webvtt', path.join(dir, `sub${s.index}.vtt`),
+  ]);
+}
+
+/**
+ * Where the HLS stream's time 0 really is, in seconds of the source. Copied video can only start
+ * at a keyframe, so it starts up to a few seconds before the requested time; one extra output
+ * records the first video packet's time, relative to the requested start (e.g. -3000 ms).
+ */
+function videoStart(session) {
+  if (!session.firstPacketFile) return session.start;
+  try {
+    const text = fs.readFileSync(session.firstPacketFile, 'utf8');
+    const tb = text.match(/^#tb 0: (\d+)\/(\d+)/m);
+    const pkt = text.match(/^0,\s*(-?\d+),/m);
+    if (tb && pkt) return Math.max(0, session.start + (Number(pkt[1]) * Number(tb[1])) / Number(tb[2]));
+  } catch {}
+  return session.start;
+}
+
+function buildArgs({ file, start, decision, caps, dir, enc, pace, subtitles = [] }) {
   const args = ['-hide_banner', '-loglevel', 'error', '-nostdin'];
   if (!decision.copyVideo) args.push(...preInput(enc));
   if (pace) args.push('-readrate', String(READ_RATE), '-readrate_initial_burst', String(READ_BURST_SECONDS));
@@ -152,6 +181,10 @@ function buildArgs({ file, start, decision, caps, dir, enc, pace }) {
     '-hls_segment_filename', path.join(dir, 'seg%05d.ts'),
     path.join(dir, 'index.m3u8'),
   );
+  if (decision.copyVideo) {
+    args.push('-map', '0:v:0', '-c:v', 'copy', '-frames:v', '1', '-avoid_negative_ts', 'disabled', '-flush_packets', '1', '-f', 'framecrc', path.join(dir, 'first.txt'));
+  }
+  args.push(...subtitleArgs(subtitles, dir));
   return args;
 }
 
@@ -180,7 +213,7 @@ function waitForSegments(session, n = 2, timeoutMs = 45_000) {
 // session). clientId is chosen by the player, so it can't be trusted to limit this on its own.
 const MAX_PER_DEVICE = 2;
 
-export async function start({ mediaId, file, start = 0, decision, caps, clientId = 'default', owner = null }) {
+export async function start({ mediaId, file, start = 0, decision, caps, clientId = 'default', owner = null, subtitles = [] }) {
   // One stream per TV: stop whatever this client was watching before.
   for (const s of sessions.values()) if (s.clientId === clientId) stop(s.id);
   if (owner) {
@@ -200,7 +233,7 @@ export async function start({ mediaId, file, start = 0, decision, caps, clientId
   const enc = decision.copyVideo ? null : await encoder();
   let args;
   try {
-    args = buildArgs({ file, start, decision, caps, dir, enc, pace: await supportsReadRate() });
+    args = buildArgs({ file, start, decision, caps, dir, enc, pace: await supportsReadRate(), subtitles });
   } catch (e) {
     fs.rmSync(dir, { recursive: true, force: true });
     throw e;
@@ -209,7 +242,8 @@ export async function start({ mediaId, file, start = 0, decision, caps, clientId
 
   const proc = spawn(config.ffmpeg, args, { stdio: ['ignore', 'ignore', 'pipe'] });
   const mode = !decision.copyVideo ? 'video converted' : decision.copyAudio ? 'repackaged' : 'sound converted';
-  const session = { id, mediaId, clientId, owner, started: Date.now(), mode, dir, proc, start, stderr: '', exited: false, error: null, lastSeen: Date.now(), maxSeg: -1, pruned: 0 };
+  const firstPacketFile = decision.copyVideo ? path.join(dir, 'first.txt') : null;
+  const session = { id, mediaId, clientId, owner, started: Date.now(), mode, dir, proc, start, firstPacketFile, stderr: '', exited: false, error: null, lastSeen: Date.now(), maxSeg: -1, pruned: 0 };
   proc.stderr.on('data', (d) => (session.stderr = (session.stderr + d).slice(-4000)));
   proc.on('exit', (code) => {
     session.exited = true;
@@ -222,7 +256,11 @@ export async function start({ mediaId, file, start = 0, decision, caps, clientId
   sessions.set(id, session);
 
   await waitForSegments(session);
-  return { sessionId: id, playlist: `/hls/${id}/index.m3u8`, start };
+  // start: where the stream's time 0 is in the source; subtitleStart: what cue times count from.
+  return {
+    sessionId: id, playlist: `/hls/${id}/index.m3u8`, start: videoStart(session), subtitleStart: start,
+    subtitles: subtitles.slice(0, MAX_SUBTITLE_TRACKS).map((s) => ({ index: s.index, url: `/hls/${id}/sub${s.index}.vtt` })),
+  };
 }
 
 export function stop(id) {

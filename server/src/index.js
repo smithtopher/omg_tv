@@ -225,15 +225,27 @@ route('POST', '/api/media/(\\w+)/play', async ({ m, q, body, req }) => {
   const decision = library.decide(info, caps);
   const startAt = Number(body.start || 0);
   const forceHls = body.forceHls === true;
+  // Every subtitle track, so players can list them; `url` once there's a file to load (converted
+  // streams only: a player that wants subtitles on a direct-play file asks again with forceHls).
+  const subtitleTracks = (info.subtitles || []).map((t) => ({
+    index: t.index, codec: t.codec, language: t.language, title: t.title, forced: !!t.forced, hi: !!t.hi, text: library.isTextSubtitle(t), url: null,
+  }));
   if (decision.mode === 'direct' && !forceHls) {
     const ext = item.stream ? `.${item.container}` : path.extname(item.path);
-    return { mode: 'direct', url: `/media/${item.id}/file${ext}`, start: startAt, duration: info.duration };
+    return { mode: 'direct', url: `/media/${item.id}/file${ext}`, start: startAt, duration: info.duration, subtitles: subtitleTracks };
   }
   const d = decision.mode === 'direct'
     ? { copyVideo: true, copyAudio: true, audioStream: info.audio.find((a) => a.default) || info.audio[0] }
     : decision;
-  const r = await hls.start({ mediaId: item.id, file: item.path, start: startAt, decision: d, caps, clientId: body.clientId, owner: req.device?.id || req.clientIp });
-  return { mode: 'hls', url: r.playlist, sessionId: r.sessionId, start: r.start, duration: info.duration, reasons: decision.reasons };
+  const r = await hls.start({
+    mediaId: item.id, file: item.path, start: startAt, decision: d, caps, clientId: body.clientId, owner: req.device?.id || req.clientIp,
+    subtitles: subtitleTracks.filter((t) => t.text),
+  });
+  for (const t of subtitleTracks) t.url = r.subtitles.find((x) => x.index === t.index)?.url || null;
+  return {
+    mode: 'hls', url: r.playlist, sessionId: r.sessionId, start: r.start, subtitleStart: r.subtitleStart,
+    duration: info.duration, reasons: decision.reasons, subtitles: subtitleTracks,
+  };
 });
 
 route('DELETE', '/api/hls/(\\w+)', async ({ m }) => {
