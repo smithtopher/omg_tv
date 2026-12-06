@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
@@ -470,6 +471,9 @@ fun SettingsScreen(onSaved: () -> Unit) {
                 code = ""
                 status = describe(Api.status())
                 Api.invalidate("")
+                // Look for an app update now rather than next time the app comes to the front.
+                // The activity's scope, as this screen (and its scope) goes away below.
+                (ctx as? androidx.activity.ComponentActivity)?.lifecycleScope?.launch { runCatching { Updater.check(ctx) } }
                 delay(1500)
                 onSaved()
             } catch (e: Exception) {
@@ -520,6 +524,13 @@ fun SettingsScreen(onSaved: () -> Unit) {
         }
         status?.let { Text(it) }
         Spacer(Modifier.size(24.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("App version ${Updater.installed}", color = Muted)
+            if (paired) OutlinedButton(onClick = {
+                status = "Checking for updates…"
+                scope.launch { status = try { Updater.check(ctx, byHand = true) } catch (e: Exception) { "Couldn't check for updates: ${e.message}" } }
+            }) { Text("Check for updates") }
+        }
         Text("Device decoders: ${DeviceCaps.query()}", style = MaterialTheme.typography.bodySmall, color = Color(0xFF888888))
     }
 }

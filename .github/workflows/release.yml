@@ -1,7 +1,7 @@
 # Builds the server for every platform and the signed Fire TV app, tests them, and publishes a
 # GitHub release. Runs when you push a version tag:
 #
-#   git tag v0.8.3 && git push origin v0.8.3
+#   git tag v0.8.4 && git push origin v0.8.4
 #
 # Can also be run by hand (Actions tab → Release → Run workflow) to build and test without publishing.
 #
@@ -125,6 +125,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 } # all tags, to work out the app version below
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17', cache: gradle }
       - name: Build signed APK
@@ -133,6 +134,7 @@ jobs:
           KEYSTORE_B64: ${{ secrets.WTFLICKS_KEYSTORE_B64 }}
           WTFLICKS_KEYSTORE_PASSWORD: ${{ secrets.WTFLICKS_KEYSTORE_PASSWORD }}
           WTFLICKS_KEY_ALIAS: wtflicks
+          UPDATE_REPO: ${{ vars.RELEASE_REPO || github.repository }}
         run: |
           if [ -z "$KEYSTORE_B64" ]; then echo "::error::WTFLICKS_KEYSTORE_B64 secret is missing; releases must be signed with the same key every time"; exit 1; fi
           echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
@@ -140,10 +142,26 @@ jobs:
           export APP_VERSION="${GITHUB_REF_NAME#v}"
           [[ "$APP_VERSION" =~ ^[0-9] ]] || export APP_VERSION="0.0.0-ci"
           ./gradlew --no-daemon assembleRelease
-          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/wtflicks.apk"
+          mkdir -p "$RUNNER_TEMP/apk"
+          cp app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/apk/wtflicks.apk"
           rm -f "$RUNNER_TEMP/release.jks"
+      - name: Work out the app version
+        # app.json = the last release in which tv-app/ changed. TVs compare it with their own
+        # version, so releases that only change the server don't offer anyone an app update.
+        run: |
+          APPV="${GITHUB_REF_NAME#v}"
+          if git rev-parse -q --verify "refs/tags/$GITHUB_REF_NAME" >/dev/null; then
+            PREV=""
+            for t in $(git tag -l 'v[0-9]*' --sort=v:refname --merged "$GITHUB_REF_NAME"); do
+              if [ -z "$PREV" ] || ! git diff --quiet "$PREV" "$t" -- tv-app; then APPV="${t#v}"; fi
+              PREV="$t"
+            done
+          fi
+          [[ "$APPV" =~ ^[0-9] ]] || APPV="0.0.0-ci"
+          echo "{\"version\":\"$APPV\"}" > "$RUNNER_TEMP/apk/app.json"
+          echo "App version: $APPV"
       - uses: actions/upload-artifact@v4
-        with: { name: apk, path: '${{ runner.temp }}/wtflicks.apk', if-no-files-found: error }
+        with: { name: apk, path: '${{ runner.temp }}/apk/', if-no-files-found: error }
 
   release:
     name: Publish release

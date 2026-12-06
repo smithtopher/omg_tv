@@ -47,6 +47,19 @@ import androidx.tv.material3.Tab
 import androidx.tv.material3.TabRow
 import androidx.tv.material3.Text
 import androidx.tv.material3.darkColorScheme
+import androidx.tv.material3.Button
+import androidx.tv.material3.OutlinedButton
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.window.Dialog
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 
 val Accent = Color(0xFFE5A00D)
 val Bg = Color(0xFF101014)
@@ -70,6 +83,12 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         resumeTick.intValue++
+        // Back from "Install unknown apps" with it allowed: carry on installing.
+        Updater.resume(this)
+        // Look for an app update (at most every 6 h; the player is a separate screen, so never mid-film).
+        if (Api.baseUrl.isNotEmpty() && Api.token.isNotEmpty() && Updater.state == null) {
+            lifecycleScope.launch { runCatching { Updater.check(this@MainActivity) } }
+        }
     }
 
     private fun play(m: Media) {
@@ -152,6 +171,7 @@ fun App(resumeTick: Int, onPlay: (Media) -> Unit) {
         } }
     }
     if (Maintenance.on) MaintenanceNotice()
+    else Updater.state?.let { UpdateNotice(it) }
     }
     }
 }
@@ -172,4 +192,55 @@ fun MaintenanceNotice() {
             Text("WTFlicks will carry on by itself as soon as it's back.", style = MaterialTheme.typography.bodyLarge, color = Color.White.copy(alpha = 0.7f))
         }
     }
+}
+
+/** The update offer, its download, and the one-time permission step. Back = Later. */
+@Composable
+fun UpdateNotice(s: Updater.State) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val first = remember { FocusRequester() }
+    var noSettings by remember { mutableStateOf(false) }
+    Dialog(onDismissRequest = { if (s is Updater.Offer) Updater.later(ctx) else if (s !is Updater.Downloading) Updater.state = null }) {
+        Column(
+            Modifier.width(620.dp).background(Color(0xFF1C1C22), RoundedCornerShape(12.dp)).padding(32.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            when (s) {
+                is Updater.Offer -> {
+                    Text("Update available", style = MaterialTheme.typography.headlineSmall)
+                    Text("WTFlicks ${s.version} is ready to install. You have ${Updater.installed}. Your sign-in and settings are kept.")
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(onClick = { scope.launch { Updater.download(ctx, s) } }, modifier = Modifier.focusRequester(first)) { Text("Update now") }
+                        OutlinedButton(onClick = { Updater.later(ctx) }) { Text("Later") }
+                    }
+                }
+                is Updater.Downloading -> {
+                    Text("Downloading ${s.version}…", style = MaterialTheme.typography.headlineSmall)
+                    Box(Modifier.fillMaxWidth().height(8.dp).background(Color.White.copy(alpha = 0.15f), RoundedCornerShape(4.dp))) {
+                        Box(Modifier.fillMaxHeight().fillMaxWidth(s.percent / 100f).background(Accent, RoundedCornerShape(4.dp)))
+                    }
+                    Text("${s.percent}%", color = Color.White.copy(alpha = 0.7f))
+                }
+                is Updater.NeedsPermission -> {
+                    Text("One more step", style = MaterialTheme.typography.headlineSmall)
+                    Text(
+                        if (noSettings) "This TV won't open that setting from an app. Go to Settings → My Fire TV → Developer options → Install unknown apps, turn on WTFlicks, then come back and choose Install."
+                        else "To install updates, WTFlicks needs permission to install apps. You only do this once. Turn on WTFlicks on the next screen, then come back.",
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Button(onClick = { if (!Updater.openPermission(ctx)) noSettings = true }, modifier = Modifier.focusRequester(first)) { Text("Open settings") }
+                        OutlinedButton(onClick = { Updater.install(ctx, s.version, s.file) }) { Text("Install") }
+                        OutlinedButton(onClick = { Updater.state = null }) { Text("Later") }
+                    }
+                }
+                is Updater.Failed -> {
+                    Text("Update failed", style = MaterialTheme.typography.headlineSmall)
+                    Text(s.message)
+                    Button(onClick = { Updater.state = null }, modifier = Modifier.focusRequester(first)) { Text("Close") }
+                }
+            }
+        }
+    }
+    LaunchedEffect(s::class) { runCatching { delay(100); first.requestFocus() } }
 }

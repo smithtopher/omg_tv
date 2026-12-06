@@ -68,6 +68,14 @@ On the Fire TV:
 4. Install, open **WTFlicks**. It finds the server on your network; sign in with your **email and
    6-digit code** (see [Who can watch](#who-can-watch)).
 
+**Updates.** From version 0.8.4 the app offers its own updates: when it starts, it checks whether
+your server is on a newer release whose app has changed, and offers **Update now**. TVs only move
+after you update the server, and releases that only change the server don't prompt anyone. The
+first time, the app asks for permission to install apps (on a Fire TV: Settings → My Fire TV →
+Developer options → Install unknown apps → **WTFlicks**); Android then asks to confirm each update.
+Settings in the app shows its version and has **Check for updates**. Apps older than 0.8.4 need
+one last update through Downloader, as above.
+
 ## Who can watch
 
 Each person asks for access at `http://<server address>:32500/register`, with their email and a

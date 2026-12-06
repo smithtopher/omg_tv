@@ -24,6 +24,11 @@ android {
         targetSdk = 34
         versionCode = appVersionCode
         versionName = appVersion
+        // Where the app looks for updates: the releases of the repo they're published to.
+        // UPDATE_URL overrides it for testing against a local copy.
+        val updateRepo = System.getenv("UPDATE_REPO")?.takeIf { it.isNotBlank() } ?: "smithtopher/omg_tv"
+        val updateUrl = System.getenv("UPDATE_URL")?.takeIf { it.isNotBlank() } ?: "https://github.com/$updateRepo/releases/download"
+        buildConfigField("String", "UPDATE_URL", "\"$updateUrl\"")
     }
     signingConfigs {
         if (releaseKeystore != null) create("release") {
@@ -44,7 +49,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
 }
 
 kotlin { jvmToolchain(17) }
