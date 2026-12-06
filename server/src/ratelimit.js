@@ -88,6 +88,34 @@ export class Backoff {
   }
 }
 
+/** At most `max` uses per key in any `windowMs` (counts only what the caller records with use()). */
+export class Quota {
+  constructor(name, { max, windowMs }) {
+    Object.assign(this, { name, max, windowMs, keys: new Map() });
+  }
+
+  #recent(key) {
+    const since = Date.now() - this.windowMs;
+    const times = (this.keys.get(key) || []).filter((t) => t > since);
+    if (times.length) this.keys.set(key, times); else this.keys.delete(key);
+    return times;
+  }
+
+  /** Milliseconds until this key may use one again (0 = now). */
+  wait(key) {
+    const times = this.#recent(key);
+    return times.length < this.max ? 0 : times[0] + this.windowMs - Date.now();
+  }
+
+  use(key) {
+    this.keys.set(key, [...this.#recent(key), Date.now()]);
+  }
+
+  prune() {
+    for (const k of [...this.keys.keys()]) this.#recent(k);
+  }
+}
+
 /** "45 s", "4 min", "1 h". */
 export function fmt(ms) {
   const s = Math.ceil(ms / 1000);
@@ -100,6 +128,9 @@ export const pairing = new Backoff('pairing code');
 export const login = new Backoff('admin password');
 /** Admin sign-in from the internet: 3 tries, then 5 min doubling up to a day. */
 export const remoteLogin = new Backoff('admin password from the internet', { free: 3, baseMs: 5 * 60_000, maxMs: 24 * 3600_000 });
+
+/** Access requests at /register, per address: only ones that were accepted count. */
+export const registrations = new Quota('access requests', { max: 2, windowMs: 24 * 3600_000 });
 
 /** Requests with a missing or wrong key, per address (scanners, old devices after "Unpair all"). */
 export const unauthorised = new Bucket('requests without a valid key', { burst: 30, perSecond: 0.5 });
@@ -130,5 +161,5 @@ export function forDevice(deviceKey, method, path) {
 }
 
 setInterval(() => {
-  for (const x of [pairing, login, remoteLogin, unauthorised, images, api, indexer, indexerHourly, playback]) x.prune();
+  for (const x of [pairing, registrations, login, remoteLogin, unauthorised, images, api, indexer, indexerHourly, playback]) x.prune();
 }, 600_000).unref();

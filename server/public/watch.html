@@ -234,22 +234,27 @@ async function tryAdminToken() {
 
 function showPairing() {
   setNav(null);
-  const input = h('input', { class: 'code', inputmode: 'numeric', maxlength: '6', autocomplete: 'off', placeholder: '······', 'aria-label': 'Pairing code' });
+  const email = h('input', { type: 'email', autocomplete: 'email', maxlength: '254', required: '', placeholder: 'you@example.com', value: store.get('wtflicks.email') || '', 'aria-label': 'Email address', style: 'width:100%' });
+  const code = h('input', { class: 'code', type: 'password', inputmode: 'numeric', maxlength: '6', autocomplete: 'current-password', required: '', placeholder: '······', 'aria-label': 'Your 6-digit code', style: 'width:100%;margin-top:10px' });
+  code.oninput = () => { code.value = code.value.replace(/\D/g, '').slice(0, 6); };
   const msg = h('div', { class: 'msg' });
   const form = h('form', { onsubmit: async (e) => {
     e.preventDefault();
-    msg.textContent = 'Pairing…'; msg.className = 'msg';
-    const r = await fetch('/api/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: input.value.trim() }) });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) { msg.textContent = j.error || 'Pairing failed'; msg.className = 'msg bad'; return; }
-    token = j.token; store.set('wtflicks.token', token);
-    boot();
-  } }, input, h('div', { class: 'actions', style: 'justify-content:center;margin-top:16px' }, h('button', { class: 'primary', type: 'submit' }, 'Pair this browser')), msg);
+    if (code.value.length !== 6) { msg.textContent = 'Enter your 6-digit code'; msg.className = 'msg bad'; return; }
+    msg.textContent = 'Signing in…'; msg.className = 'msg';
+    try {
+      const r = await fetch('/api/pair', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: email.value.trim(), code: code.value }) });
+      const j = await r.json().catch(() => ({}));
+      if (!r.ok) { msg.textContent = j.error || 'Signing in failed'; msg.className = 'msg bad'; return; }
+      token = j.token; store.set('wtflicks.token', token); store.set('wtflicks.email', j.email);
+      boot();
+    } catch { msg.textContent = "Can't reach the WTFlicks server"; msg.className = 'msg bad'; }
+  } }, email, code, h('div', { class: 'actions', style: 'justify-content:center;margin-top:16px' }, h('button', { class: 'primary', type: 'submit' }, 'Sign in')), msg);
   view.replaceChildren(h('div', { class: 'center panel' },
-    h('h2', { style: 'margin-top:0' }, 'Pair this browser'),
-    h('p', { class: 'muted' }, 'Enter the pairing code shown on the setup page (', h('a', { href: '/', style: 'color:var(--acc)' }, 'open it'), '). If you\'re signed in there in this browser, reload this page instead.'),
+    h('h2', { style: 'margin-top:0' }, 'Sign in'),
+    h('p', { class: 'muted' }, 'Use your email and the 6-digit code you chose. No access yet? ', h('a', { href: '/register', style: 'color:var(--acc)' }, 'Ask for it'), '.'),
     form));
-  input.focus();
+  (email.value ? code : email).focus();
 }
 
 // ---- formatting ----
@@ -706,7 +711,7 @@ async function boot() {
   if (!token) return showPairing();
   try {
     const st = await api('GET', '/api/status');
-    $('srv').textContent = st.name;
+    $('srv').textContent = [st.name, store.get('wtflicks.email')].filter(Boolean).join(' · ');
     if (st.maintenance) enterMaintenance(st.maintenance);
     SAB = !!st.sabEnabled;
     if (!st.tmdb || !st.indexer || !st.usenet) {

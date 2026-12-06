@@ -75,12 +75,15 @@ class MaintenanceException(val note: String) : ApiException("The server is down 
 object Api {
     var baseUrl: String = ""
     var token: String = ""
+    /** Who this TV is signed in as (empty if paired with the old shared code). */
+    var email: String = ""
 
     fun load(ctx: Context) {
         val p = ctx.getSharedPreferences("omgtv", Context.MODE_PRIVATE)
         val saved = p.getString("server", "") ?: ""
         baseUrl = if (saved.isEmpty()) "" else serverUrl(saved)
         token = p.getString("token", "") ?: ""
+        email = p.getString("email", "") ?: ""
         if (baseUrl != saved) p.edit().putString("server", baseUrl).apply() // upgraded to https
     }
 
@@ -111,11 +114,12 @@ object Api {
         return ':' in host && (host == "::1" || host.startsWith("fc") || host.startsWith("fd") || host.startsWith("fe8") || host.startsWith("fe9") || host.startsWith("fea") || host.startsWith("feb"))
     }
 
-    fun save(ctx: Context, server: String, tok: String) {
+    fun save(ctx: Context, server: String, tok: String, signedInAs: String) {
         baseUrl = server.trimEnd('/')
         token = tok
+        email = signedInAs
         ctx.getSharedPreferences("omgtv", Context.MODE_PRIVATE).edit()
-            .putString("server", baseUrl).putString("token", token).apply()
+            .putString("server", baseUrl).putString("token", token).putString("email", email).apply()
     }
 
     fun abs(path: String) = if (path.startsWith("http")) path else baseUrl + path
@@ -135,7 +139,7 @@ object Api {
         val code = conn.responseCode
         val text = (if (code in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
         val json = runCatching { JSONObject(text) }.getOrElse { JSONObject() }
-        if (code == 401 && json.optBoolean("needsPairing")) throw ApiException("Not paired with the server. Open Settings and enter the pairing code.")
+        if (code == 401 && json.optBoolean("needsPairing")) throw ApiException("Not signed in to the server. Open Settings and sign in with your email and code.")
         if (code == 503 && json.optBoolean("maintenance")) {
             val note = json.optString("message", "")
             Maintenance.start(note)
@@ -145,20 +149,20 @@ object Api {
         json
     }
 
-    /** Swap the 6-digit code from the setup page for this server's access token. */
-    suspend fun pair(server: String, code: String): String = withContext(Dispatchers.IO) {
+    /** Swap someone's email and 6-digit code for a key of this TV's own; returns (key, email). */
+    suspend fun pair(server: String, email: String, code: String): Pair<String, String> = withContext(Dispatchers.IO) {
         val conn = URL("$server/api/pair").openConnection() as HttpURLConnection
         conn.requestMethod = "POST"
         conn.connectTimeout = 5000
         conn.readTimeout = 15000
         conn.doOutput = true
         conn.setRequestProperty("Content-Type", "application/json")
-        conn.outputStream.use { it.write(JSONObject().put("code", code).toString().toByteArray()) }
+        conn.outputStream.use { it.write(JSONObject().put("email", email).put("code", code).toString().toByteArray()) }
         val status = conn.responseCode
         val text = (if (status in 200..299) conn.inputStream else conn.errorStream)?.bufferedReader()?.use { it.readText() } ?: ""
         val j = runCatching { JSONObject(text) }.getOrElse { JSONObject() }
         if (status !in 200..299) throw ApiException(j.optString("error", "HTTP $status"))
-        j.getString("token")
+        j.getString("token") to j.optString("email", email)
     }
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")

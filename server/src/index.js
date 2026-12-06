@@ -19,14 +19,18 @@ import * as activity from './activity.js';
 import * as geoip from './geoip.js';
 import * as maintenance from './maintenance.js';
 import * as limits from './ratelimit.js';
+import * as accounts from './accounts.js';
 
 const DISCOVERY_PORT = 32515;
 
-// Video responses in flight, so maintenance mode can cut them off.
+// Video responses in flight, so maintenance mode (or suspending someone) can cut them off.
 const mediaResponses = new Set();
 maintenance.onStart(() => {
   for (const res of mediaResponses) res.destroy();
   mediaResponses.clear();
+});
+accounts.onRevoke((accountId) => {
+  for (const res of mediaResponses) if (res.req?.device?.accountId === accountId) res.destroy();
 });
 // HOST=127.0.0.1 when a reverse proxy on this machine is the only way in (see the README).
 const HOST = process.env.HOST || '0.0.0.0';
@@ -333,6 +337,12 @@ const server = http.createServer(async (req, res) => {
       // Only failed requests count against the address, so a stale device can't lock out others there.
       const wait = limits.unauthorised.take(ip);
       return wait ? tooMany(res, wait) : send(res, 401, { error: 'Not paired with this server', needsPairing: true });
+    }
+    // Paired with someone's email: only while their account is approved. A suspended account keeps
+    // its keys (so resuming it needs no new pairing) but gets nothing.
+    if (device.accountId && accounts.get(device.accountId)?.status !== 'approved') {
+      const wait = limits.unauthorised.take(ip);
+      return wait ? tooMany(res, wait) : send(res, 403, { error: 'This account is suspended. Ask the server\'s owner.', suspended: true });
     }
     admin.sawDevice(device, ip);
     // ffmpeg/ffprobe reading a source over loopback with the server key isn't a viewer.

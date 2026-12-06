@@ -127,7 +127,7 @@ function defaults() {
     adminPasswordHash: '',
     accessToken: crypto.randomBytes(24).toString('base64url'),
     pairingCode: randomCode(),
-    devices: [], // { id, name, ip, paired, tokenHash }: each paired TV or browser has its own token
+    devices: [], // { id, name, ip, paired, tokenHash, accountId? }: each paired TV or browser has its own token
   };
 }
 
@@ -284,13 +284,20 @@ export const rotateAccessToken = () => saveSettings({ accessToken: crypto.random
 // We keep only a hash of each device's token, so the settings file can't be used to impersonate one.
 const tokenHash = (t) => crypto.createHash('sha256').update(String(t)).digest('base64url');
 
-export function addDevice(name, ip) {
+/** A new device key; `accountId` when it was paired with someone's email and code. */
+export function addDevice(name, ip, accountId = null) {
   const token = crypto.randomBytes(24).toString('base64url');
-  const device = { id: crypto.randomBytes(6).toString('hex'), name, ip, paired: Date.now(), tokenHash: tokenHash(token) };
+  const device = { id: crypto.randomBytes(6).toString('hex'), name, ip, paired: Date.now(), tokenHash: tokenHash(token), ...(accountId ? { accountId } : {}) };
   saveSettings({ devices: [...(settings.devices || []), device] });
   return token;
 }
 export const removeDevice = (id) => saveSettings({ devices: (settings.devices || []).filter((d) => d.id !== id) });
+/** Unpair every device of an account; returns their ids. */
+export function removeAccountDevices(accountId) {
+  const gone = (settings.devices || []).filter((d) => d.accountId === accountId).map((d) => d.id);
+  if (gone.length) saveSettings({ devices: settings.devices.filter((d) => d.accountId !== accountId) });
+  return gone;
+}
 
 /** The device a token belongs to, { legacy: true } for the shared server key, or null. */
 export function deviceForToken(token) {

@@ -53,6 +53,10 @@
   .act .bar i { display: block; height: 100%; background: var(--acc); border-radius: 2px }
   .pill { font-size: 12px; border-radius: 999px; padding: 1px 8px; border: 1px solid var(--line); white-space: nowrap }
   .pill.playing { color: var(--ok); border-color: var(--ok) }
+  .pill.bad { color: var(--bad); border-color: var(--bad) }
+  .pill.acc { color: var(--acc); border-color: var(--acc); font-weight: 600 }
+  .devices td:last-child { text-align: right; white-space: nowrap }
+  .devices td button { margin-left: 6px }
   .hist td { font-size: 13px; padding: 5px 10px 5px 0 }
   #maintBox.on { border-color: var(--bad) }
   #maintBox.on h2 { color: var(--bad) }
@@ -103,6 +107,19 @@
       <p class="muted" style="margin-bottom:0">Locations are approximate, looked up on this server with <a href="https://db-ip.com" target="_blank" rel="noopener">IP Geolocation by DB-IP</a>.</p>
     </section>
 
+    <section id="peopleBox">
+      <h2>People <span class="pill acc hide" id="pendingPill"></span></h2>
+      <p class="muted">Anyone can ask for access at <a id="regLink" target="_blank" rel="noopener"></a> with their email and a 6-digit code they choose.
+        Once you approve them, they sign in with those on any number of TVs and browsers.</p>
+      <div id="pendingBox" class="hide">
+        <p style="margin:14px 0 6px"><b>Waiting for approval</b></p>
+        <table class="devices"><tbody id="pending"></tbody></table>
+      </div>
+      <p style="margin:14px 0 6px"><b>Approved</b></p>
+      <table class="devices"><tbody id="people"></tbody></table>
+      <div class="actions" style="margin-top:6px"><span class="msg" id="peopleMsg"></span></div>
+    </section>
+
     <section id="maintBox">
       <h2>Maintenance mode</h2>
       <p class="muted" id="maintState"></p>
@@ -112,23 +129,25 @@
     </section>
 
     <section>
-      <h2><span class="tick" id="t-pair">✓</span>Pair your TV</h2>
-      <div class="pair">
-        <div class="code" id="code">······</div>
-        <ol>
-          <li>Install <b>WTFlicks</b> on the Fire TV (see the README for the Downloader code).</li>
-          <li>Open it. It finds this computer by itself; otherwise enter <code id="url"></code></li>
-          <li>Type this pairing code on the TV.</li>
-        </ol>
-      </div>
+      <h2><span class="tick" id="t-pair">✓</span>Connect a TV or browser</h2>
+      <ol>
+        <li>The person asks for access (see <b>People</b> above) and you approve them.</li>
+        <li>Install <b>WTFlicks</b> on the Fire TV (see the README for the Downloader code). Open it: it finds this computer by itself; otherwise enter <code id="url"></code></li>
+        <li>They sign in with their email and code. In a browser, they open <code id="watchUrl"></code></li>
+      </ol>
+      <details id="legacyBox" style="margin-top:16px">
+        <summary>Shared pairing code (only for TV apps older than 0.8; it will be retired)</summary>
+        <div class="pair" style="margin-top:12px"><div class="code" id="code">······</div></div>
+        <div class="actions"><button id="newCode">New code</button></div>
+      </details>
       <div class="actions">
-        <button id="newCode">New code</button>
-        <button id="unpair">Unpair all TVs</button>
+        <button id="unpair">Unpair all devices</button>
         <span class="msg" id="pairMsg"></span>
       </div>
       <p style="margin:20px 0 6px"><b>Paired devices</b></p>
       <table class="devices"><tbody id="devices"></tbody></table>
-      <p class="muted">TVs paired with an older version share one key and aren't listed; <b>Unpair all TVs</b> removes them.</p>
+      <p class="muted">TVs paired with an older version share one key and aren't listed; <b>Unpair all devices</b> removes them.
+        It doesn't delete anyone's access: they can sign in again with their email and code.</p>
     </section>
 
     <section>
@@ -343,9 +362,12 @@ async function loadStatus() {
   const st = await api('status');
   $('code').textContent = st.pairingCode;
   showMaintenance(st.maintenance);
-  if (st.pairingLocked) say('pairMsg', 'Pairing is locked after too many wrong codes. Click New code.', false);
+  if (st.pairingLocked) { $('legacyBox').open = true; say('pairMsg', 'The shared pairing code is locked after too many wrong codes. Click New code.', false); }
   loadDevices().catch(() => {});
+  loadPeople().catch(() => {});
   $('url').textContent = st.urls[0] || `http://localhost:${st.port}`;
+  $('watchUrl').textContent = `${location.origin}/watch`;
+  $('regLink').href = $('regLink').textContent = `${location.origin}/register`;
   $('ver').textContent = `${st.version} · ${st.hostname}`;
   const c = st.configured;
   $('t-indexer').classList.toggle('on', c.indexer);
@@ -414,10 +436,10 @@ $('saveA').onclick = (e) => busy(e.target, async () => {
 
 $('newCode').onclick = (e) => busy(e.target, async () => { const r = await api('pairing/new', { method: 'POST' }); $('code').textContent = r.pairingCode; say('pairMsg', 'New code ready', true); });
 $('unpair').onclick = (e) => busy(e.target, async () => {
-  if (!confirm('Unpair every TV? Each one will need the new code.')) return;
+  if (!confirm('Unpair every TV and browser? Each one will need to sign in again (older TV apps: with the new shared code).')) return;
   const r = await api('unpair-all', { method: 'POST' });
   $('code').textContent = r.pairingCode;
-  say('pairMsg', 'All TVs unpaired', true);
+  say('pairMsg', 'All devices unpaired', true);
   loadDevices().catch(() => {});
 });
 
@@ -427,9 +449,9 @@ async function loadDevices() {
   const rows = devices.map((d) => {
     const tr = document.createElement('tr');
     const seen = d.lastSeen ? `seen ${ago(d.lastSeen.at)} from ${d.lastSeen.ip}` : 'not seen since the server started';
-    tr.innerHTML = `<td><b>${esc(d.name)}</b></td><td class="muted">paired ${esc(new Date(d.paired).toLocaleDateString())} from ${esc(d.ip)} · ${esc(seen)}</td><td><button>Remove</button></td>`;
+    tr.innerHTML = `<td><b>${esc(d.name)}</b><div class="muted">${esc(d.email || 'shared code or setup sign-in')}</div></td><td class="muted">paired ${esc(new Date(d.paired).toLocaleDateString())} from ${esc(d.ip)} · ${esc(seen)}</td><td><button>Remove</button></td>`;
     tr.querySelector('button').onclick = (e) => busy(e.target, async () => {
-      if (!confirm(`Remove ${d.name}? It will need a pairing code to connect again.`)) return;
+      if (!confirm(`Remove ${d.name}? It will have to sign in again to connect.`)) return;
       await api('devices/' + d.id, { method: 'DELETE' });
       await loadDevices();
     });
@@ -438,6 +460,63 @@ async function loadDevices() {
   if (!rows.length) rows.push(Object.assign(document.createElement('tr'), { innerHTML: '<td class="muted">None yet.</td>' }));
   $('devices').replaceChildren(...rows);
 }
+
+// ---- people ----
+const day = (t) => new Date(t).toLocaleDateString([], { dateStyle: 'medium' });
+const btn = (label, fn, primary) => {
+  const b = Object.assign(document.createElement('button'), { textContent: label, className: primary ? 'primary' : '' });
+  b.onclick = () => busy(b, async () => {
+    try { if ((await fn()) !== false) { await loadPeople(); loadDevices().catch(() => {}); } } catch (err) { say('peopleMsg', err.message, false); }
+  });
+  return b;
+};
+const act = (a, what, opts) => api(`accounts/${a.id}${what ? '/' + what : ''}`, { method: 'POST', ...opts }).then(() => say('peopleMsg', ''));
+
+async function loadPeople() {
+  const { accounts } = await api('accounts');
+  const pending = accounts.filter((a) => a.status === 'pending').sort((a, b) => a.requested - b.requested);
+  const people = accounts.filter((a) => a.status !== 'pending').sort((a, b) => a.email.localeCompare(b.email));
+  $('pendingPill').textContent = `${pending.length} waiting`;
+  $('pendingPill').classList.toggle('hide', !pending.length);
+  $('pendingBox').classList.toggle('hide', !pending.length);
+
+  $('pending').replaceChildren(...pending.map((a) => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td><b>${esc(a.email)}</b></td><td class="muted">asked ${esc(ago(a.requested))} from ${esc(a.location || 'unknown location')} <span class="sub">${esc(a.ip || '')}</span></td><td></td>`;
+    tr.lastChild.append(
+      btn('Approve', () => act(a, 'approve'), true),
+      btn('Decline', () => confirm(`Decline ${a.email}? They may ask again.`) ? act(a, 'decline') : false),
+    );
+    return tr;
+  }));
+
+  const rows = people.map((a) => {
+    const tr = document.createElement('tr');
+    const pills = [a.status === 'suspended' && '<span class="pill bad">suspended</span>', a.locked && '<span class="pill bad">locked: too many wrong codes</span>'].filter(Boolean).join(' ');
+    const seen = a.lastSeen ? `seen ${ago(a.lastSeen)}` : 'not seen since the server started';
+    tr.innerHTML = `<td><b>${esc(a.email)}</b> ${pills}</td><td class="muted">since ${esc(day(a.decided || a.requested))} · ${a.devices} device${a.devices === 1 ? '' : 's'}${a.devices ? ' · ' + esc(seen) : ''}</td><td></td>`;
+    tr.lastChild.append(
+      a.locked ? btn('Unlock', () => act(a, 'unlock')) : '',
+      a.status === 'suspended'
+        ? btn('Resume', () => act(a, 'resume'))
+        : btn('Suspend', () => confirm(`Suspend ${a.email}? Their devices stop working at once, cutting off anything playing, until you resume them.`) ? act(a, 'suspend') : false),
+      btn('New code', async () => {
+        const code = prompt(`New 6-digit code for ${a.email} (tell them; their devices stay signed in):`);
+        if (code == null) return false;
+        await act(a, 'code', { body: { code: code.trim() } });
+        say('peopleMsg', `New code saved for ${a.email}`, true);
+      }),
+      btn('Delete', () => confirm(`Delete ${a.email}? Their ${a.devices} device${a.devices === 1 ? ' is' : 's are'} unpaired, and they'd have to ask for access again.`)
+        ? api(`accounts/${a.id}`, { method: 'DELETE' }) : false),
+    );
+    return tr;
+  });
+  if (!rows.length) rows.push(Object.assign(document.createElement('tr'), { innerHTML: '<td class="muted">Nobody yet.</td>' }));
+  $('people').replaceChildren(...rows);
+}
+setInterval(() => {
+  if (!document.hidden && !$('app').classList.contains('hide')) loadPeople().catch(() => {});
+}, 30000);
 
 // ---- maintenance ----
 let MAINT = null;
@@ -487,7 +566,7 @@ async function loadActivity() {
     const pct = x.duration ? Math.min(100, (100 * (x.position || 0)) / x.duration) : 0;
     tr.innerHTML = `<td><b>${esc(x.title)}</b><div class="sub">${esc(x.release || '')}</div>`
       + (x.duration ? `<div class="bar"><i style="width:${pct.toFixed(1)}%"></i></div><div class="sub">${fmtClock(x.position)} / ${fmtClock(x.duration)}</div>` : '')
-      + `</td><td>${esc(x.device)}<div class="sub">${where(x)}</div></td>`
+      + `</td><td>${esc(x.device)}${x.email ? `<div class="sub">${esc(x.email)}</div>` : ''}<div class="sub">${where(x)}</div></td>`
       + `<td><span class="pill ${x.status}">${x.status}</span><div class="sub">${esc(x.mode || '')}</div></td>`
       + `<td class="sub">${fmtRate(x.bitrate)}<br>${fmtBytes(x.bytes)} sent<br>since ${new Date(x.start).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</td>`;
     return tr;
@@ -497,7 +576,7 @@ async function loadActivity() {
 
   $('histSum').textContent = `History (last 30 days): ${a.history.length} play${a.history.length === 1 ? '' : 's'}`;
   $('history').innerHTML = a.history.map((h) => `<tr><td class="sub">${esc(new Date(h.start).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))}</td>`
-    + `<td>${esc(h.title)}</td><td>${esc(h.device)}</td><td>${where(h)}</td>`
+    + `<td>${esc(h.title)}</td><td>${esc(h.email || '—')}</td><td>${esc(h.device)}</td><td>${where(h)}</td>`
     + `<td class="sub">watched ${fmtDur(h.watched)}${h.duration ? ` of ${fmtDur(h.duration)}` : ''}</td><td class="sub">${esc(h.mode || '')} · ${fmtBytes(h.bytes)}</td></tr>`).join('');
 }
 setInterval(() => {

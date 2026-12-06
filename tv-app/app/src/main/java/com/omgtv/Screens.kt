@@ -332,7 +332,7 @@ fun ReleaseList(releases: List<Release>, firstFocus: FocusRequester? = null, onP
 }
 
 @Composable
-fun TvTextField(value: String, onChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, number: Boolean = false, onDone: () -> Unit = {}) {
+fun TvTextField(value: String, onChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, number: Boolean = false, email: Boolean = false, onDone: () -> Unit = {}) {
     val keyboard = LocalSoftwareKeyboardController.current
     var focused by remember { mutableStateOf(false) }
     BasicTextField(
@@ -341,7 +341,11 @@ fun TvTextField(value: String, onChange: (String) -> Unit, placeholder: String, 
         singleLine = true,
         textStyle = TextStyle(color = Color.White, fontSize = 20.sp),
         cursorBrush = SolidColor(Accent),
-        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, keyboardType = if (number) androidx.compose.ui.text.input.KeyboardType.NumberPassword else androidx.compose.ui.text.input.KeyboardType.Text),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done, keyboardType = when {
+            number -> androidx.compose.ui.text.input.KeyboardType.NumberPassword
+            email -> androidx.compose.ui.text.input.KeyboardType.Email
+            else -> androidx.compose.ui.text.input.KeyboardType.Text
+        }),
         keyboardActions = KeyboardActions(onDone = { keyboard?.hide(); onDone() }),
         modifier = modifier
             .onFocusChanged { focused = it.isFocused }
@@ -434,6 +438,7 @@ fun DownloadsScreen(onOpenLibrary: () -> Unit) {
 fun SettingsScreen(onSaved: () -> Unit) {
     val ctx = LocalContext.current
     var server by remember { mutableStateOf(Api.baseUrl) }
+    var email by remember { mutableStateOf(Api.email) }
     var code by remember { mutableStateOf("") }
     var status by remember { mutableStateOf<String?>(null) }
     var paired by remember { mutableStateOf(Api.baseUrl.isNotEmpty() && Api.token.isNotEmpty()) }
@@ -454,12 +459,13 @@ fun SettingsScreen(onSaved: () -> Unit) {
     fun pair() {
         val url = Api.serverUrl(server)
         if (url != server.trim().trimEnd('/')) server = url // show what we'll actually use (e.g. https://)
-        if (code.trim().length != 6) { status = "Enter the 6-digit code shown on the server's setup page"; return }
-        status = "Pairing…"
+        if (!email.trim().contains('@')) { status = "Enter your email address"; return }
+        if (code.trim().length != 6) { status = "Enter your 6-digit code"; return }
+        status = "Signing in…"
         scope.launch {
             try {
-                val token = Api.pair(url, code.trim())
-                Api.save(ctx, url, token)
+                val (token, who) = Api.pair(url, email.trim(), code.trim())
+                Api.save(ctx, url, token, who)
                 paired = true
                 code = ""
                 status = describe(Api.status())
@@ -467,7 +473,7 @@ fun SettingsScreen(onSaved: () -> Unit) {
                 delay(1500)
                 onSaved()
             } catch (e: Exception) {
-                status = "Couldn't pair: ${e.message}"
+                status = "Couldn't sign in: ${e.message}"
             }
         }
     }
@@ -481,7 +487,7 @@ fun SettingsScreen(onSaved: () -> Unit) {
         if (Api.baseUrl.isEmpty()) {
             status = "Looking for the WTFlicks server on your network…"
             val found = Api.discover()
-            status = if (found != null) { server = found; "Found $found. Enter the pairing code from its setup page." }
+            status = if (found != null) { server = found; "Found $found. Sign in with your email and code." }
                      else "No server found automatically. Enter the address the server printed (e.g. http://192.168.1.20:32500)."
         }
     }
@@ -490,14 +496,22 @@ fun SettingsScreen(onSaved: () -> Unit) {
         Text("Server", style = MaterialTheme.typography.titleLarge)
         TvTextField(server, { server = it; paired = false }, "http://192.168.x.x:32500", Modifier.fillMaxWidth())
         if (!paired) {
-            Text("Pairing code (open the server's setup page in a browser to see it)", color = Muted, style = MaterialTheme.typography.bodySmall)
+            Text("Email", style = MaterialTheme.typography.titleLarge)
+            TvTextField(email, { email = it.trim() }, "you@example.com", Modifier.fillMaxWidth(), email = true)
+            Text("Your 6-digit code", style = MaterialTheme.typography.titleLarge)
             TvTextField(code, { code = it.filter(Char::isDigit).take(6) }, "6-digit code", Modifier.width(320.dp), number = true, onDone = ::pair)
+            Text(
+                "No access yet? In a browser, open ${if (server.isBlank()) "the server's address" else Api.serverUrl(server)}/register to ask for it.",
+                color = Muted, style = MaterialTheme.typography.bodySmall,
+            )
+        } else if (Api.email.isNotEmpty()) {
+            Text("Signed in as ${Api.email}", color = Muted)
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            if (!paired) Button(onClick = ::pair) { Text("Pair") }
+            if (!paired) Button(onClick = ::pair) { Text("Sign in") }
             else {
                 Button(onClick = ::test) { Text("Test connection") }
-                OutlinedButton(onClick = { paired = false; status = "Enter the code shown on the setup page" }) { Text("Pair again") }
+                OutlinedButton(onClick = { paired = false; status = "Sign in with your email and code" }) { Text("Sign in again") }
             }
             OutlinedButton(onClick = {
                 status = "Searching…"

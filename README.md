@@ -65,14 +65,33 @@ On the Fire TV:
    (No Developer options? Settings → My Fire TV → About → click the device name 7 times.)
 3. Open Downloader and enter:
    `https://github.com/smithtopher/omg_tv/releases/latest/download/wtflicks.apk`
-4. Install, open **WTFlicks**. It finds the server on your network; type the **pairing code**
-   shown at the top of the setup page.
+4. Install, open **WTFlicks**. It finds the server on your network; sign in with your **email and
+   6-digit code** (see [Who can watch](#who-can-watch)).
+
+## Who can watch
+
+Each person asks for access at `http://<server address>:32500/register`, with their email and a
+6-digit code they choose. You approve or decline the request under **People** on the setup page.
+Once approved, they sign in with that email and code on any number of TVs and browsers.
+
+Under **People** you can also suspend someone (their devices stop at once, cutting off anything
+playing, and work again when you resume them), give them a new code, unlock them after too many
+wrong codes, or delete them (their devices are unpaired, and they'd have to ask again).
+
+- Each address can make 2 requests a day (mistakes in the form don't count), and at most 50 can
+  wait for approval at once. The page answers the same whether or not an email already has an
+  account.
+- Codes are stored hashed. Obvious ones (`123456`, `111111`, `121212`…) are refused. After 10
+  wrong codes an account is locked until you unlock it; devices already signed in keep working.
+- Accounts are kept in `accounts.json` in the settings folder.
+- The old shared **pairing code** (under "Shared pairing code" on the setup page) still works for
+  TV apps older than 0.8, and will be retired.
 
 ## Watch on a computer
 
 Open `http://<server address>:32500/watch` in any browser (Chrome, Edge, Firefox, Safari) on the same
 network, or click **Watch in this browser** on the setup page. Nothing to install. The first time,
-enter the pairing code (or just open it in a browser that's signed in to the setup page).
+sign in with your email and code (or just open it in a browser that's signed in to the setup page).
 
 It has the same Home / Films / TV / Search as the TV app, resume points shared with the TV, and a
 player with seeking (←/→ 10 s, Space, F for full screen). Browsers can't play MKV files or DTS/AC-3
@@ -113,20 +132,22 @@ server: Apple VideoToolbox, NVIDIA NVENC, Intel Quick Sync, AMD AMF, VA-API, or 
   `~/.config/wtflicks` (Linux). They're masked in the log.
 - The setup page needs the admin password, and is only shown to the server's own network
   (including Tailscale). Anywhere else gets "only available on the server's own network".
-- Each TV or browser gets its own key when it pairs. The setup page lists them under **Paired
-  devices**, where you can remove one; **Unpair all TVs** removes them all.
+- Each TV or browser gets its own key when it signs in. The setup page lists them under **Paired
+  devices**, with whose they are, where you can remove one; **Unpair all devices** removes them all
+  (people can sign in again with their email and code).
 - **Now playing** on the setup page shows who is watching what, from where (approximate city, looked
   up on the server in DB-IP's free database, downloaded monthly; no address is sent anywhere), how
-  it's being played, the bitrate, and how busy the server is. A history of plays is kept for 30 days
+  it's being played, whose account it is, the bitrate, and how busy the server is. A history of plays is kept for 30 days
   in `history.jsonl` in the settings folder; **Clear history** deletes it. `GEOIP=off` skips the
   location database (a ~60 MB download).
 - **Maintenance mode** on the setup page takes the server offline, e.g. to have all your Usenet
   connections for something else. It closes every Usenet connection at once (even mid-download)
   and stops all streams. TVs and browsers show "Down for maintenance" with your optional note,
   check every 15 seconds, and pick up where they were when you end it. It stays on across restarts.
-- Wrong pairing codes and admin passwords back off per address: 3 free tries, then a wait of
-  30 s, 1 min, 2 min… up to an hour. And after 20 wrong pairing codes in total, from anywhere,
-  pairing stops working until you click **New code**, so the 6-digit code can't be guessed.
+- Wrong codes and admin passwords back off per address: 3 free tries, then a wait of 30 s, 1 min,
+  2 min… up to an hour. On top of that, an account locks after 10 wrong codes, and after 20 wrong
+  shared pairing codes in total, from anywhere, the shared code stops working until you click
+  **New code**.
 - Rate limits: each paired device gets about 4 API requests a second (bursts of 120), 20 indexer
   searches a minute and 150 an hour (indexers cap your API calls), and 30 playback starts a
   minute. Each device can run at most 2 conversions at once. Requests with a wrong key and poster
@@ -170,8 +191,9 @@ server.
 4. Firewall: allow only SSH, 80 and 443 (`sudo ufw allow OpenSSH && sudo ufw allow 80,443/tcp && sudo ufw enable`).
 5. Open the setup page through an SSH tunnel. It isn't served to the internet:
    `ssh -L 32500:127.0.0.1:32500 you@server`, then visit `http://localhost:32500`.
-6. On each TV, type `https://tv.example.com` as the server address, then the pairing code. In a
-   browser, open `https://tv.example.com/watch`.
+6. People ask for access at `https://tv.example.com/register`. On each TV, type
+   `https://tv.example.com` as the server address, then the email and code. In a browser, open
+   `https://tv.example.com/watch`.
 
 Settings for unusual setups:
 - `TRUST_PROXY=172.17.0.1`: the proxy isn't on this machine's loopback (e.g. Caddy in Docker).
@@ -216,10 +238,10 @@ key, or Fire TVs refuse to install the update. Back it up.
 
 ```
 Fire TV app (Kotlin, Compose for TV, Media3/ExoPlayer)
-        │  HTTP on your LAN (UDP 32515 for discovery), token from pairing
+        │  HTTP on your LAN (UDP 32515 for discovery), token from signing in
         ▼
 WTFlicks server (Node, single executable, port 32500)
-  ├── setup page ─────────────── admin password, settings, Test buttons, pairing code, logs
+  ├── setup page ─────────────── admin password, settings, people, Test buttons, logs
   ├── TMDB ──────────────────── catalog, search, seasons, episodes, artwork (proxied + cached)
   ├── Newznab indexers ──────── releases by IMDb / TVDB id, merged across indexers
   ├── Usenet (NNTP) ─────────── streams releases on demand

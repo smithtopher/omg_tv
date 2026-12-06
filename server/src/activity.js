@@ -14,6 +14,7 @@ import * as library from './library.js';
 import * as hls from './transcode.js';
 import * as nntp from './nntp.js';
 import * as maintenance from './maintenance.js';
+import * as accounts from './accounts.js';
 
 const HISTORY = path.join(config.dataDir, 'history.jsonl');
 const KEEP_MS = 30 * 24 * 3600_000;
@@ -24,8 +25,12 @@ const RATE_WINDOW_MS = 30_000;
 const plays = new Map(); // `${deviceId}|${titleId}` -> play
 
 function deviceOf(device) {
-  if (device.legacy) return { id: 'legacy', name: 'TV (paired before 0.5)' };
-  return { id: device.id, name: (getSettings().devices || []).find((d) => d.id === device.id)?.name || device.name };
+  if (device.legacy) return { id: 'legacy', name: 'TV (paired before 0.5)', email: null };
+  return {
+    id: device.id,
+    name: (getSettings().devices || []).find((d) => d.id === device.id)?.name || device.name,
+    email: device.accountId ? accounts.get(device.accountId)?.email || null : null,
+  };
 }
 
 /** The title behind a media id, or null if the server doesn't know it (e.g. a stale id after a restart). */
@@ -44,12 +49,12 @@ function playFor(device, ip, mediaId) {
   let p = plays.get(key);
   if (!p) {
     p = {
-      key, deviceId: dev.id, device: dev.name, ip, location: locate(ip), ...t,
+      key, deviceId: dev.id, device: dev.name, email: dev.email, ip, location: locate(ip), ...t,
       mode: null, start: Date.now(), last: Date.now(), bytes: 0, samples: [],
       position: null, duration: null, watched: 0, lastReport: null,
     };
     plays.set(key, p);
-    console.log(`[activity] ${p.device} (${p.location || ip}) started ${p.title}`);
+    console.log(`[activity] ${p.device}${p.email ? ` of ${p.email}` : ''} (${p.location || ip}) started ${p.title}`);
   }
   if (p.ip !== ip) Object.assign(p, { ip, location: locate(ip) });
   p.last = Date.now();
@@ -95,7 +100,7 @@ function rate(p) {
 
 function record(p) {
   const entry = {
-    start: p.start, end: p.last, device: p.device, deviceId: p.deviceId, ip: p.ip, location: p.location,
+    start: p.start, end: p.last, device: p.device, deviceId: p.deviceId, email: p.email, ip: p.ip, location: p.location,
     title: p.title, release: p.release, mode: p.mode, bytes: p.bytes, watched: Math.round(p.watched),
     position: p.position != null ? Math.round(p.position) : null, duration: p.duration ? Math.round(p.duration) : null,
   };
@@ -157,7 +162,7 @@ export function clearHistory() {
 export function snapshot() {
   const now = Date.now();
   const active = [...plays.values()].sort((a, b) => a.start - b.start).map((p) => ({
-    device: p.device, ip: p.ip, location: p.location, title: p.title, release: p.release, mode: p.mode,
+    device: p.device, email: p.email, ip: p.ip, location: p.location, title: p.title, release: p.release, mode: p.mode,
     status: now - p.last < PLAYING_MS ? 'playing' : 'paused', start: p.start, last: p.last,
     position: p.position, duration: p.duration, bytes: p.bytes, bitrate: rate(p),
   }));

@@ -41,6 +41,7 @@ await esbuild.build({
     __APP_VERSION__: JSON.stringify(version),
     __ADMIN_HTML__: JSON.stringify(fs.readFileSync(path.join(root, 'public/admin.html'), 'utf8')),
     __WATCH_HTML__: JSON.stringify(fs.readFileSync(path.join(root, 'public/watch.html'), 'utf8')),
+    __REGISTER_HTML__: JSON.stringify(fs.readFileSync(path.join(root, 'public/register.html'), 'utf8')),
     __HLS_JS__: JSON.stringify(fs.readFileSync(path.join(root, 'node_modules/hls.js/dist/hls.min.js'), 'utf8')),
   },
 });

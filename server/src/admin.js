@@ -1,4 +1,4 @@
-// Setup page API (/admin/api/*) and TV pairing (/api/pair).
+// Setup page API (/admin/api/*), pairing (/api/pair) and access requests (/register, /api/register).
 //
 // The setup page is protected by an admin password chosen on first visit, and is only served to
 // the local network (or Tailscale, or an SSH tunnel) unless ADMIN_FROM=any. Saved secrets are never
@@ -10,7 +10,7 @@ import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import {
   config, getSettings, saveSettings, setAdminPassword, checkAdminPassword, newPairingCode, rotateAccessToken,
-  addDevice, removeDevice,
+  addDevice, removeDevice, removeAccountDevices,
   readSabnzbd, sabIniPath, findTool, normaliseIndexerUrl, VERSION,
 } from './config.js';
 import * as nzb from './newznab.js';
@@ -24,11 +24,13 @@ import { locate } from './geoip.js';
 import * as activity from './activity.js';
 import * as maintenance from './maintenance.js';
 import * as limits from './ratelimit.js';
+import * as accounts from './accounts.js';
 
-/* global __ADMIN_HTML__, __WATCH_HTML__, __HLS_JS__ */
+/* global __ADMIN_HTML__, __WATCH_HTML__, __REGISTER_HTML__, __HLS_JS__ */
 // Packaged builds embed these at build time; from source they're read from disk.
 const adminHtml = () => (typeof __ADMIN_HTML__ !== 'undefined' ? __ADMIN_HTML__ : fs.readFileSync(new URL('../public/admin.html', import.meta.url), 'utf8'));
 const watchHtml = () => (typeof __WATCH_HTML__ !== 'undefined' ? __WATCH_HTML__ : fs.readFileSync(new URL('../public/watch.html', import.meta.url), 'utf8'));
+const registerHtml = () => (typeof __REGISTER_HTML__ !== 'undefined' ? __REGISTER_HTML__ : fs.readFileSync(new URL('../public/register.html', import.meta.url), 'utf8'));
 let hlsJs = null;
 const hlsJsSource = () => (hlsJs ??= typeof __HLS_JS__ !== 'undefined' ? __HLS_JS__ : fs.readFileSync(new URL('../node_modules/hls.js/dist/hls.min.js', import.meta.url), 'utf8'));
 
@@ -205,6 +207,7 @@ async function status() {
     urls: lanUrls(),
     pairingCode: s.pairingCode,
     pairingLocked: pairingLocked(),
+    pendingAccounts: accounts.pendingCount(),
     maintenance: maintenance.state(),
     configured: {
       indexer: config.indexers.length > 0,
@@ -257,6 +260,66 @@ async function runTest(kind, b) {
   throw Object.assign(new Error('unknown test'), { status: 404 });
 }
 
+// ---- people's own access -----------------------------------------------------------------
+
+const whereFrom = (ip) => (isPrivate(ip) ? ip : `${ip}${locate(ip) ? ` (${locate(ip)})` : ''}`);
+
+/** POST /api/register { email, code }: a request for access, approved on the setup page. */
+async function register(req, res, ip) {
+  const wait = limits.registrations.wait(ip) || limits.unauthorised.take(ip) * 1000;
+  if (wait) {
+    return json(res, 429, { error: `Too many requests from your network. Try again in ${limits.fmt(wait)}.`, retryAfter: Math.ceil(wait / 1000) },
+      { 'Retry-After': String(Math.ceil(wait / 1000)) });
+  }
+  try {
+    const b = await body(req);
+    const stored = await accounts.register(b.email, b.code, ip, locate(ip));
+    // Accepted (stored, or the email already has an account): same answer, and it counts either way.
+    limits.registrations.use(ip);
+    console.log(stored ? `[accounts] ${accounts.normaliseEmail(b.email)} asked for access from ${whereFrom(ip)}` : `[accounts] repeat request for an existing account from ${whereFrom(ip)}`);
+    json(res, 200, { ok: true, message: 'Request received. Once the server\'s owner approves it, sign in on your TV or in your browser with this email and code.' });
+  } catch (e) {
+    json(res, e.status || 400, { error: e.status ? e.message : 'Bad request' });
+  }
+}
+
+async function pairAccount(req, res, ip, b) {
+  const r = await accounts.verify(b.email, b.code);
+  if (r.locked) return json(res, 423, { error: 'This account is locked after too many wrong codes. Ask the server\'s owner to unlock it.' });
+  if (!r.account) return wrong(res, limits.pairing, ip, 403, 'Wrong email or code');
+  limits.pairing.succeed(ip);
+  const a = r.account;
+  if (a.status === 'pending') return json(res, 403, { error: 'Your request is still waiting for approval. Try again once the server\'s owner has approved it.' });
+  if (a.status !== 'approved') return json(res, 403, { error: 'This account is suspended. Ask the server\'s owner.' });
+  const name = deviceName(req);
+  console.log(`[pair] ${name} at ${whereFrom(ip)} paired as ${a.email}`);
+  return json(res, 200, { token: addDevice(name, ip, a.id), name: os.hostname(), email: a.email });
+}
+
+/** Setup page: approve, decline, suspend, resume, unlock, code (new code), or DELETE. */
+async function accountAction(req, id, action) {
+  if (req.method === 'DELETE' && !action) {
+    const a = accounts.remove(id);
+    for (const d of removeAccountDevices(id)) lastSeen.delete(d);
+    console.log(`[accounts] deleted ${a.email}`);
+    return { ok: true };
+  }
+  if (req.method !== 'POST') throw Object.assign(new Error('no route'), { status: 404 });
+  if (action === 'decline') {
+    if (accounts.get(id)?.status !== 'pending') throw Object.assign(new Error('Only a request waiting for approval can be declined'), { status: 409 });
+    console.log(`[accounts] declined ${accounts.remove(id).email}`);
+    return { ok: true };
+  }
+  if (action === 'code') {
+    await accounts.setCode(id, (await body(req)).code);
+    return { ok: true };
+  }
+  const fn = { approve: accounts.approve, suspend: accounts.suspend, resume: accounts.resume, unlock: accounts.unlock }[action];
+  if (!fn) throw Object.assign(new Error('no route'), { status: 404 });
+  fn(id);
+  return { ok: true };
+}
+
 // ---- routes ------------------------------------------------------------------------------
 
 /** Returns true if it handled the request. */
@@ -289,17 +352,26 @@ export async function handle(req, res, url) {
     res.end(watchHtml());
     return true;
   }
+  // Asking for access: anyone may, the admin approves on this page.
+  if (read && (p === '/register' || p === '/register/')) {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY' });
+    res.end(registerHtml());
+    return true;
+  }
+  if (req.method === 'POST' && p === '/api/register') return register(req, res, ip), true;
   if (read && p === '/watch/hls.min.js') {
     res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'max-age=86400' });
     res.end(hlsJsSource());
     return true;
   }
 
-  // Pairing: exchange the 6-digit code shown on the setup page for a token of this device's own.
+  // Pairing: exchange someone's email and code (or, from apps before 0.8, the shared 6-digit code
+  // shown on the setup page) for a token of this device's own.
   if (req.method === 'POST' && p === '/api/pair') {
-    if (lockedOut(res, limits.pairing, ip, 'pairing codes')) return true;
-    if (pairingLocked()) return json(res, 423, { error: 'Pairing is locked after too many wrong codes. Make a new code on the setup page.' }), true;
+    if (lockedOut(res, limits.pairing, ip, 'codes')) return true;
     const b = await body(req).catch(() => ({}));
+    if (String(b.email || '').trim()) return pairAccount(req, res, ip, b), true;
+    if (pairingLocked()) return json(res, 423, { error: 'Pairing is locked after too many wrong codes. Make a new code on the setup page.' }), true;
     const want = Buffer.from(String(getSettings().pairingCode));
     const got = Buffer.from(String(b.code || '').trim());
     if (got.length !== want.length || !crypto.timingSafeEqual(got, want)) {
@@ -404,9 +476,23 @@ export async function handle(req, res, url) {
     if (route === 'unpair-all' && req.method === 'POST') { rotateAccessToken(); lastSeen.clear(); return json(res, 200, { pairingCode: getSettings().pairingCode }), true; }
     if (route === 'devices' && req.method === 'GET') {
       return json(res, 200, {
-        devices: (getSettings().devices || []).map(({ id, name, ip: at, paired }) => ({ id, name, ip: at, paired, lastSeen: lastSeen.get(id) || null })),
+        devices: (getSettings().devices || []).map(({ id, name, ip: at, paired, accountId }) => ({
+          id, name, ip: at, paired, lastSeen: lastSeen.get(id) || null, email: accountId ? accounts.get(accountId)?.email || null : null,
+        })),
       }), true;
     }
+    if (route === 'accounts' && req.method === 'GET') {
+      const devices = getSettings().devices || [];
+      return json(res, 200, {
+        accounts: accounts.list().map((a) => {
+          const mine = devices.filter((d) => d.accountId === a.id);
+          const seen = Math.max(0, ...mine.map((d) => lastSeen.get(d.id)?.at || 0));
+          return { ...a, devices: mine.length, lastSeen: seen || null };
+        }),
+      }), true;
+    }
+    const acct = route.match(/^accounts\/(\w+)(?:\/(\w+))?$/);
+    if (acct) return json(res, 200, await accountAction(req, acct[1], acct[2])), true;
     const dev = route.match(/^devices\/(\w+)$/);
     if (dev && req.method === 'DELETE') { removeDevice(dev[1]); lastSeen.delete(dev[1]); return json(res, 200, { ok: true }), true; }
     if (route === 'rescan-tools' && req.method === 'POST') { saveSettings({}); return json(res, 200, { ffmpeg: findTool('ffmpeg') }), true; }
