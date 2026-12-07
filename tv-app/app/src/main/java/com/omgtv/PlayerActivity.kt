@@ -60,7 +60,9 @@ class PlayerActivity : ComponentActivity() {
     private lateinit var mediaId: String
     private var info: PlayInfo? = null
     private var offset = 0.0 // seconds into the file where the current HLS session starts
-    private var triedHlsFallback = false
+    private var triedHlsFallback = false // also: once direct play failed, every restart (seek, retry) converts
+    private var retries = 0 // automatic restarts after transient errors, see handleError
+    private var lastRetryAt = 0L
     private var chosenAudio: Int? = null // a track picked for this title (server stream index)
     private var audioHintShown = false
     private var progressJob: Job? = null
@@ -166,7 +168,7 @@ class PlayerActivity : ComponentActivity() {
         }
     }
 
-    private fun start(at: Double, forceHls: Boolean = false) {
+    private fun start(at: Double, forceHls: Boolean = triedHlsFallback) {
         lifecycleScope.launch {
             try {
                 info?.sessionId?.let { Api.stopHls(it) }
@@ -216,6 +218,16 @@ class PlayerActivity : ComponentActivity() {
                 triedHlsFallback = true
                 showOsd("Switching to transcode…", 3000)
                 start(at, forceHls = true)
+                return@launch
+            }
+            // Anything else is usually a hiccup (Usenet or the network): pick up where we were, a few times.
+            val now = System.currentTimeMillis()
+            if (now - lastRetryAt > 120_000) retries = 0
+            if (retries < 3) {
+                retries++
+                lastRetryAt = now
+                showOsd("Reconnecting…", 3000)
+                start(at)
                 return@launch
             }
             Toast.makeText(this@PlayerActivity, "Playback error: ${error.errorCodeName}", Toast.LENGTH_LONG).show()

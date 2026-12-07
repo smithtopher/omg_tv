@@ -94,6 +94,8 @@
   #player .seek { width: 100%; accent-color: var(--acc); padding: 0; background: none; border: 0 }
   #player .row { display: flex; align-items: center; gap: 10px }
   #player .row button { background: #ffffff14; border-color: transparent; min-width: 44px }
+  #player .vol { width: 90px; accent-color: var(--acc); padding: 0; background: none; border: 0 }
+  @media (max-width: 600px) { #player .vol { display: none } }
   #player .time { font-variant-numeric: tabular-nums; color: #ddd; font-size: 14px }
   #player .badge { font-size: 12px; color: var(--acc2); border: 1px solid #ff8a1e66; border-radius: 99px; padding: 1px 9px }
   #player.idle .top, #player.idle .ctl { opacity: 0 } #player.idle { cursor: none }
@@ -157,6 +159,8 @@
       <button id="pplay" title="Play/pause (Space)">❚❚</button>
       <button id="pback" title="Back 10 s (←)">−10</button>
       <button id="pfwd" title="Forward 10 s (→)">+10</button>
+      <button id="pmute" title="Mute (M)">🔊</button>
+      <input type="range" class="vol" id="pvol" min="0" max="1" step="0.05" value="1" title="Volume (↑ ↓)" aria-label="Volume">
       <span class="time" id="ptime">0:00 / 0:00</span>
       <span style="flex:1"></span>
       <button id="pstartover" class="hide">Start over</button>
@@ -562,12 +566,17 @@ async function start(at, forceHls = P.forceHls) {
     const Hls = window.Hls;
     if (Hls && Hls.isSupported()) {
       // Event playlists look "live"; start at the beginning and never jump ahead to the live edge.
-      P.hls = new Hls({ startPosition: 0, liveDurationInfinity: false, maxBufferLength: 60, xhrSetup: (xhr) => xhr.setRequestHeader('X-Token', token) });
-      P.hls.on(Hls.Events.ERROR, (_, d) => {
-        if (!d.fatal || M.on) return;
+      // Playlist reloads: hls.js gives up after 2 retries (~3 s), which turned short hiccups into a
+      // stopped stream. Ride out ~30 s; segments of a growing playlist are retried indefinitely anyway.
+      const retry = (n) => ({ maxNumRetry: n, retryDelayMs: 1000, maxRetryDelayMs: 8000 });
+      const hls = P.hls = new Hls({ startPosition: 0, liveDurationInfinity: false, maxBufferLength: 60,
+        playlistLoadPolicy: { default: { maxTimeToFirstByteMs: 10000, maxLoadTimeMs: 20000, timeoutRetry: retry(4), errorRetry: retry(6) } },
+        xhrSetup: (xhr) => xhr.setRequestHeader('X-Token', token) });
+      hls.on(Hls.Events.ERROR, (_, d) => {
+        if (!d.fatal || M.on || hls !== P.hls) return;
         if (d.type === Hls.ErrorTypes.MEDIA_ERROR) { P.hls.recoverMediaError(); return; }
-        pstatus(`Playback error\n\n${d.details}`);
         checkMaintenance();
+        if (!reconnect()) pstatus(`Playback error\n\n${d.details}`);
       });
       P.hls.loadSource(pi.url);
       P.hls.attachMedia(video);
@@ -700,12 +709,44 @@ video.addEventListener('waiting', () => {
 });
 video.addEventListener('ended', () => { saveProgress(); closePlayer(); });
 video.addEventListener('error', () => {
-  if (M.on) return;
+  if (M.on || P.hls) return; // with hls.js attached, its ERROR handler deals with it
   checkMaintenance();
   // The browser couldn't decode the file after all: ask the server to convert it.
-  if (P.info?.mode === 'direct' && !P.triedHls) { P.triedHls = true; P.forceHls = true; start(abs()); return; }
-  if (P.info) pstatus(`Playback error (${video.error?.message || video.error?.code || 'unknown'})`);
+  // (A network error isn't a decoding problem: just reconnect.)
+  if (P.info?.mode === 'direct' && !P.triedHls && video.error?.code !== MediaError.MEDIA_ERR_NETWORK) { P.triedHls = true; P.forceHls = true; start(abs()); return; }
+  if (P.info && !reconnect()) pstatus(`Playback error (${video.error?.message || video.error?.code || 'unknown'})`);
 });
+
+// A stream that breaks off is usually a hiccup (Usenet or the network): carry on from the same
+// spot by ourselves, up to 3 times within 2 minutes of each other, before showing the error.
+const RETRY = { n: 0, at: 0 };
+function reconnect() {
+  if (!P.info || M.on) return false;
+  if (Date.now() - RETRY.at > 120000) RETRY.n = 0;
+  if (RETRY.n >= 3) return false;
+  RETRY.n++; RETRY.at = Date.now();
+  const at = P.pending ?? abs(), seq = startSeq;
+  if (P.hls) P.hls.stopLoad();
+  pstatus('Reconnecting…');
+  setTimeout(() => { if (seq === startSeq && P.info) start(at); }, RETRY.n * 2000); // unless closed or seeked meanwhile
+  return true;
+}
+
+// ---- volume (remembered in this browser) ----
+function setVolume(v) {
+  video.volume = Math.max(0, Math.min(1, Math.round(v * 20) / 20));
+  if (video.volume > 0) video.muted = false;
+}
+function showVolume() {
+  $('pvol').value = video.muted ? 0 : video.volume;
+  $('pmute').textContent = video.muted || video.volume === 0 ? '🔇' : video.volume < 0.5 ? '🔉' : '🔊';
+  try { localStorage.setItem('wtflicks.volume', JSON.stringify({ v: video.volume, m: video.muted })); } catch {}
+}
+try { const sv = JSON.parse(localStorage.getItem('wtflicks.volume')); if (sv) { video.volume = sv.v ?? 1; video.muted = !!sv.m; } } catch {}
+showVolume();
+video.addEventListener('volumechange', showVolume);
+$('pvol').addEventListener('input', () => setVolume(+$('pvol').value));
+$('pmute').onclick = () => { if (video.volume === 0) setVolume(0.5); else video.muted = !video.muted; };
 
 function wake() {
   P.el.classList.remove('idle');
@@ -720,6 +761,8 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'ArrowLeft' || k === 'j') { e.preventDefault(); seekTo((P.pending ?? abs()) - 10); }
   else if (k === 'ArrowRight' || k === 'l') { e.preventDefault(); seekTo((P.pending ?? abs()) + 10); }
   else if (k === 'f') $('pfull').click();
+  else if (k === 'm') $('pmute').click();
+  else if (k === 'ArrowUp' || k === 'ArrowDown') { e.preventDefault(); setVolume(video.volume + (k === 'ArrowUp' ? 0.1 : -0.1)); }
   else if (k === 'c') subsToggle();
   else if (k === 'Escape' && !$('pccmenu').classList.contains('hide')) subsMenu(false);
   else if (k === 'Escape' && !document.fullscreenElement) closePlayer();
