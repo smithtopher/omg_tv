@@ -20,6 +20,7 @@ import * as geoip from './geoip.js';
 import * as maintenance from './maintenance.js';
 import * as limits from './ratelimit.js';
 import * as accounts from './accounts.js';
+import './relay.js'; // starts the Usenet relay if it's switched on
 
 const DISCOVERY_PORT = 32515;
 

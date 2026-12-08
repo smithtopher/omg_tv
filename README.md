@@ -221,6 +221,30 @@ Settings for unusual setups:
   with its address. The first admin password can only be created on the server's own network.
 - `DISCOVERY=off`: don't answer LAN discovery even when listening on all addresses.
 
+### Usenet relay: downloading through the server
+
+Some providers (Newshosting, for one) allow an account on one IP address at a time, so SABnzbd at
+home and a hosted WTFlicks can't both connect directly. Switch on **Usenet relay** on the setup
+page: the server listens on its own port (5563 by default, on all addresses even with
+`HOST=127.0.0.1`) and passes the bytes on, untouched, to the Usenet provider set up above. Your
+download app does its own SSL and logs in to the provider itself, so the server never sees the
+password or the articles, and it can't be used to reach anything but your provider. The provider
+only sees the server's address.
+
+1. Open the port: `sudo ufw allow 5563/tcp`.
+2. In SABnzbd, Config → Servers → Add Server: Host `tv.example.com`, Port `5563`, SSL on,
+   your provider's username and password, Connections no more than the relay's. Certificate
+   verification: Minimal (the certificate is the provider's, under its own name). If the test still
+   refuses it, add `<server IP> news.yourprovider.com` to your computer's hosts file and use the
+   provider's name as Host instead.
+3. Switch off the direct server for the same provider in SABnzbd, or it adds a second address.
+4. Keep the server's connections plus the relay's within your plan (e.g. 50 + 50 of 100), and give
+   SABnzbd a speed limit (Config → General) so downloads leave room for people watching.
+
+The relay has its own connection cap (extra ones are closed), drops connections idle for 5
+minutes, and closes everything in maintenance mode. The setup page shows who is connected, from
+where, and how much they downloaded.
+
 ## Troubleshooting
 
 - **TV can't find the server:** both must be on the same network (not a guest network). Type the

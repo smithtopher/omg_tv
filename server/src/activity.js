@@ -15,6 +15,7 @@ import * as hls from './transcode.js';
 import * as nntp from './nntp.js';
 import * as maintenance from './maintenance.js';
 import * as accounts from './accounts.js';
+import * as relay from './relay.js';
 
 const HISTORY = path.join(config.dataDir, 'history.jsonl');
 const KEEP_MS = 30 * 24 * 3600_000;
@@ -175,6 +176,7 @@ export function snapshot() {
       load: Math.round(load1 * 100) / 100,
       memory: { total: os.totalmem(), free: os.freemem(), server: process.memoryUsage().rss },
       usenet: nntp.poolStats(),
+      relay: relay.stats(),
       conversions: hls.count(),
       disk: hls.diskSpace(),
       maintenance: !!maintenance.state(),

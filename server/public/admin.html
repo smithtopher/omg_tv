@@ -174,13 +174,33 @@
         <div><label for="u-pass">Password</label><input type="password" id="u-pass" autocomplete="new-password"></div>
       </div>
       <label class="check"><input type="checkbox" id="u-ssl" checked> Use SSL (port 563 usually)</label>
-      <p class="muted">Use fewer connections than your plan allows if SABnzbd or another app shares the account.</p>
+      <p class="muted">At most 50. Use fewer connections than your plan allows if SABnzbd or another app shares the account.</p>
       <div class="actions">
         <button class="primary" id="saveU">Save</button>
         <button id="testU">Test</button>
         <button id="importSab" class="hide">Import from SABnzbd</button>
         <span class="msg" id="uMsg"></span>
       </div>
+    </section>
+
+    <section>
+      <h2>Usenet relay (optional)</h2>
+      <p class="lead">Lets a download app elsewhere, such as SABnzbd at home, use your Usenet provider through this server, so the provider only ever sees this server's address. Useful when your provider allows one address at a time (Newshosting does).</p>
+      <label class="check"><input type="checkbox" id="r-on"> Relay on</label>
+      <div class="row">
+        <div><label for="r-port">Port</label><input type="number" id="r-port" value="5563" min="1024" max="65535"></div>
+        <div><label for="r-conn">Connections</label><input type="number" id="r-conn" value="50" min="1" max="50"></div>
+      </div>
+      <p class="muted">The download app connects to this server on that port and logs in to your provider itself: the bytes are passed on untouched, with its own SSL, so this server never sees its password. It only ever reaches the provider above. Keep this server's connections plus the relay's within your plan, and open the port in the server's firewall.</p>
+      <details>
+        <summary>SABnzbd settings</summary>
+        <p class="muted">Config → Servers → Add Server. Host: this server's address. Port: the relay port. SSL on (if the provider above uses SSL). Username and password: your provider's. Connections: no more than the relay's. Certificate verification: Minimal; if the test complains, point the provider's name (e.g. news.newshosting.com) at this server in your computer's hosts file and use that name as Host. Then switch off the direct server for the same provider, or it adds a second address again. A speed limit (Config → General) leaves room for people watching.</p>
+      </details>
+      <div class="actions">
+        <button class="primary" id="saveR">Save</button>
+        <span class="msg" id="rMsg"></span>
+      </div>
+      <div id="rStatus" class="muted" style="margin-top:10px"></div>
     </section>
 
     <section>
@@ -345,6 +365,9 @@ function fill(s) {
   $('u-pass').value = '';
   $('u-pass').placeholder = keyPlaceholder(s.usenet.passwordSet);
   $('u-ssl').checked = s.usenet.ssl !== false;
+  $('r-on').checked = !!s.relay?.enabled;
+  $('r-port').value = s.relay?.port || 5563;
+  $('r-conn').value = s.relay?.connections || 50;
   $('tmdb').value = '';
   $('tmdb').placeholder = keyPlaceholder(s.tmdbKeySet, s.tmdbKeyHint);
   $('s-url').value = s.sab.url || '';
@@ -414,6 +437,8 @@ $('importSab').onclick = (e) => busy(e.target, async () => {
   try { const r = await api('import-sab', { method: 'POST' }); fill(r); say('uMsg', r.message, true); await loadStatus(); }
   catch (err) { say('uMsg', err.message, false); }
 });
+
+$('saveR').onclick = (e) => busy(e.target, async () => { await save('rMsg', { relay: { enabled: $('r-on').checked, port: $('r-port').value, connections: $('r-conn').value } }); loadActivity().catch(() => {}); });
 
 $('saveT').onclick = (e) => busy(e.target, () => save('tMsg', { tmdbKey: $('tmdb').value }));
 $('testT').onclick = (e) => busy(e.target, () => test('tmdb', 'tMsg', { tmdbKey: $('tmdb').value }));
@@ -547,6 +572,16 @@ const fmtBytes = (b) => (b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round(b 
 const fmtRate = (bps) => (bps >= 1e6 ? (bps / 1e6).toFixed(1) + ' Mbit/s' : bps > 0 ? Math.round(bps / 1e3) + ' kbit/s' : '—');
 const where = (x) => esc(x.location || 'Unknown location') + ` <span class="sub">${esc(x.ip || '')}</span>`;
 
+function relayStatus(r) {
+  if (!r) return;
+  const box = $('rStatus');
+  if (!r.enabled) return void (box.textContent = '');
+  if (r.error) return void (box.innerHTML = `<b>Not running:</b> ${esc(r.error)}`);
+  if (!r.listening) return void (box.textContent = 'Starting…');
+  const who = r.clients.map((c) => `${where(c)}: ${c.open} open, ${fmtBytes(c.down)} down`).join('<br>');
+  box.innerHTML = `Listening on port ${r.port}, ${r.open}/${r.max} connections in use.` + (who ? `<br>${who}` : ' Nobody connected in the last 10 minutes.');
+}
+
 async function loadActivity() {
   const a = await api('activity');
   const s = a.system;
@@ -556,11 +591,13 @@ async function loadActivity() {
     s.maintenance ? 'MAINTENANCE MODE' : null,
     `${playing} playing` + (a.active.length > playing ? `, ${a.active.length - playing} paused` : ''),
     `Usenet connections ${s.usenet.busy}/${s.usenet.max} in use` + (s.usenet.waiting ? ` (${s.usenet.waiting} waiting)` : ''),
+    s.relay?.enabled ? `Relay ${s.relay.open}/${s.relay.max}` + (s.relay.error ? ' (not running)' : '') : null,
     `CPU load ${s.load} on ${s.cpus} core${s.cpus > 1 ? 's' : ''}`,
     `${fmtBytes(s.memory.free)} memory free`,
     s.disk ? `${fmtBytes(s.disk.free)} disk free` + (s.disk.free < 3e9 ? ' (low: conversions stop below 2 GB)' : '') : null,
     s.conversions ? `${s.conversions} conversion${s.conversions > 1 ? 's' : ''} running` : null,
   ].filter(Boolean).join(' · ');
+  relayStatus(s.relay);
   const rows = a.active.map((x) => {
     const tr = document.createElement('tr');
     const pct = x.duration ? Math.min(100, (100 * (x.position || 0)) / x.duration) : 0;

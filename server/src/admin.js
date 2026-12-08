@@ -25,6 +25,7 @@ import * as activity from './activity.js';
 import * as maintenance from './maintenance.js';
 import * as limits from './ratelimit.js';
 import * as accounts from './accounts.js';
+import * as relay from './relay.js';
 
 /* global __ADMIN_HTML__, __WATCH_HTML__, __REGISTER_HTML__, __HLS_JS__ */
 // Packaged builds embed these at build time; from source they're read from disk.
@@ -142,6 +143,7 @@ function publicSettings() {
     indexers: (s.indexers || []).map((ix) => ({ id: ix.id, name: ix.name, url: ix.url, enabled: ix.enabled !== false, apiKeySet: !!ix.apiKey, apiKeyHint: last4(ix.apiKey) })),
     usenet: { host: s.usenet.host, port: s.usenet.port, ssl: s.usenet.ssl, username: s.usenet.username, connections: s.usenet.connections, passwordSet: !!s.usenet.password },
     sab: { url: s.sab.url, apiKeySet: !!s.sab.apiKey },
+    relay: relay.settings(),
     mediaDirs: s.mediaDirs || [],
     encoder: s.encoder || 'auto',
     ffmpegPath: s.ffmpegPath || '',
@@ -173,7 +175,7 @@ function applyEdit(b) {
       port: Number(u.port ?? s.usenet.port) || 563,
       ssl: u.ssl ?? s.usenet.ssl,
       username: String(u.username ?? s.usenet.username).trim(),
-      connections: Math.max(1, Math.min(50, Number(u.connections ?? s.usenet.connections) || 10)),
+      connections: Math.max(1, Math.min(nntp.MAX_CONNECTIONS, Number(u.connections ?? s.usenet.connections) || 10)),
     };
     patch.usenet.password = keepSecret(u.password, s.usenet.password, sameUsenet(patch.usenet, s.usenet), 'Usenet password');
   }
@@ -181,6 +183,17 @@ function applyEdit(b) {
     const url = String(b.sab.url ?? s.sab.url).trim().replace(/\/+$/, '');
     patch.sab = { url, apiKey: url ? keepSecret(b.sab.apiKey, s.sab.apiKey, url === s.sab.url, 'SABnzbd API key') : '' };
     if (!patch.sab.url) patch.sab.apiKey = '';
+  }
+  if (b.relay) {
+    const r = relay.settings();
+    const port = Number(b.relay.port ?? r.port) || relay.DEFAULT_PORT;
+    if (port < 1024 || port > 65535) throw Object.assign(new Error('Relay port: use 1024 to 65535'), { status: 400 });
+    if (port === Number(patch.port ?? s.port)) throw Object.assign(new Error('The relay needs a port of its own, not the server\'s'), { status: 400 });
+    patch.relay = {
+      enabled: !!(b.relay.enabled ?? r.enabled),
+      port,
+      connections: Math.max(1, Math.min(relay.MAX_CONNECTIONS, Number(b.relay.connections ?? r.connections) || relay.MAX_CONNECTIONS)),
+    };
   }
   if (Array.isArray(b.mediaDirs)) patch.mediaDirs = b.mediaDirs.map((d) => String(d).trim()).filter(Boolean);
   if (typeof b.encoder === 'string') patch.encoder = b.encoder;

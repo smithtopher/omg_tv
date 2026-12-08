@@ -120,8 +120,11 @@ export function unblock() {
   blocked = false;
 }
 
+/** Most connections WTFlicks will open, whatever is saved: the setup page offers the same range. */
+export const MAX_CONNECTIONS = 50;
+
 function maxConns() {
-  return Math.max(1, Math.min(config.nntp.connections, 30));
+  return Math.max(1, Math.min(config.nntp.connections, MAX_CONNECTIONS));
 }
 
 /** Connections in use, open and allowed, for the setup page's "Now playing" panel. */
