@@ -26,6 +26,8 @@ const DISCOVERY_PORT = 32515;
 
 // Video responses in flight, so maintenance mode (or suspending someone) can cut them off.
 const mediaResponses = new Set();
+const DOWNLOADS_PER_DEVICE = 2;
+const downloading = new Map(); // device key -> downloads running
 maintenance.onStart(() => {
   for (const res of mediaResponses) res.destroy();
   mediaResponses.clear();
@@ -76,9 +78,11 @@ async function readJson(req) {
 }
 
 /** Serve a virtual (Usenet-backed) file with byte ranges, reading only what's asked for. */
-async function serveSource(req, res, src, type) {
+async function serveSource(req, res, src, type, { filename, missing } = {}) {
   const size = src.size;
   const headers = { 'Content-Type': type, 'Accept-Ranges': 'bytes', 'Cache-Control': 'no-cache' };
+  if (filename) headers['Content-Disposition'] = `attachment; filename="${filename.replace(/[^\x20-\x7e]|["\\]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
+  const missingAtStart = missing?.();
   let start = 0;
   let end = size - 1;
   const range = req.headers.range?.match(/bytes=(\d*)-(\d*)/);
@@ -100,6 +104,8 @@ async function serveSource(req, res, src, type) {
   try {
     for await (const chunk of it) {
       if (closed) break;
+      // A download stops rather than saving a file with zero-filled holes; the browser says it failed.
+      if (missing && missing() > missingAtStart) throw new Error('articles missing from the Usenet server; download stopped');
       if (!res.write(chunk)) {
         await new Promise((r) => {
           const done = () => { res.off('drain', done); res.off('close', done); r(); };
@@ -352,7 +358,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   // Everything the TV uses needs the token it got when pairing.
-  if ((p.startsWith('/api/') || p.startsWith('/media/') || p.startsWith('/hls/'))) {
+  if ((p.startsWith('/api/') || p.startsWith('/media/') || p.startsWith('/hls/') || p.startsWith('/download/'))) {
     const device = deviceForToken(req.headers['x-token'] || url.searchParams.get('token'));
     const ip = clientIp(req);
     if (!device) {
@@ -376,7 +382,7 @@ const server = http.createServer(async (req, res) => {
       if (wait) return tooMany(res, wait);
     }
     if (maintenance.state() && !maintenance.allowed(req.method, p)) return send(res, 503, maintenance.body());
-    if (p.startsWith('/media/') || p.startsWith('/hls/')) {
+    if (p.startsWith('/media/') || p.startsWith('/hls/') || p.startsWith('/download/')) {
       mediaResponses.add(res);
       res.on('close', () => mediaResponses.delete(res));
     }
@@ -394,6 +400,28 @@ const server = http.createServer(async (req, res) => {
     if (s) return serveSource(req, res, s.stream, MIME[`.${s.container}`] || 'application/octet-stream');
     const item = library.get(m[1]);
     return item ? serveFile(req, res, item.path) : send(res, 404, { error: 'not found' });
+  }
+  // Save a release to the device as it is (no conversion). The name at the end is only for the browser.
+  if ((m = p.match(/^\/download\/(\w+)\/[^/]+$/)) && (req.method === 'GET' || req.method === 'HEAD')) {
+    const key = req.device.id || `legacy:${req.clientIp}`;
+    if (req.method === 'GET' && (downloading.get(key) || 0) >= DOWNLOADS_PER_DEVICE) {
+      return send(res, 429, { error: `At most ${DOWNLOADS_PER_DEVICE} downloads at a time on each device. Wait for one to finish.` });
+    }
+    let item;
+    try {
+      item = await streams.forDownload(m[1]);
+    } catch (e) {
+      console.warn(`[download] ${m[1]}: ${e.message}`);
+      return send(res, e.status || 502, { error: e.message });
+    }
+    if (!item) return send(res, 404, { error: 'Unknown download: choose the release again' });
+    if (req.method === 'GET') {
+      downloading.set(key, (downloading.get(key) || 0) + 1);
+      res.on('close', () => { const n = downloading.get(key) - 1; if (n > 0) downloading.set(key, n); else downloading.delete(key); });
+      activity.request(req, res, item.id, 'download');
+      if (!req.headers.range) console.log(`[download] ${item.release} (${(item.size / 1e9).toFixed(2)} GB) to ${req.device.name || 'a device'}`);
+    }
+    return serveSource(req, res, item.stream, MIME[`.${item.container}`] || 'application/octet-stream', { filename: item.saveAs, missing: item.missing });
   }
   if ((m = p.match(/^\/hls\/(\w+)\/([\w.-]+)$/))) {
     const info = hls.info(m[1]);

@@ -26,6 +26,9 @@ export function getRelease(id) {
   return releaseCache.get(id);
 }
 
+/** Put back a release saved earlier (a download being resumed after a restart). */
+export const restoreRelease = remember;
+
 function attrMap(item) {
   const raw = item['newznab:attr'] || item.attr || [];
   const list = Array.isArray(raw) ? raw : [raw];

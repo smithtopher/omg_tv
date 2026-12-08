@@ -113,6 +113,15 @@ the Fire TV remote. The choice is remembered for the next title. Browsers can't 
 sound, so the server repackages those on the fly (the video is copied, only the sound is converted,
 which is light work); anything the browser can't decode at all is converted with ffmpeg.
 
+**Saving a release** (browser): under **Choose release**, **⤓ Save** downloads that release's video
+file to the device as it is (unpacked from its RAR/7z and decrypted, but not converted; play it with
+VLC or similar). It's named after the release. Anyone signed in can save; each device can run 2 at a
+time, at full speed, which counts towards the server's traffic. If an article is missing from your
+Usenet provider the download stops (the browser shows it as failed) rather than saving a damaged
+file. Browsers can resume an interrupted download, even after the server restarted (for 7 days).
+Downloads show under **Now playing** and in the history as "download". Releases that can't be
+streamed (compressed archives) can't be saved either.
+
 ## Using it
 
 - **Home / Movies / TV / Search** browse TMDB. **OK** on a film or episode plays it.

@@ -2,8 +2,9 @@ import fs from 'node:fs';
 
 // Tiny JSON-file key/value store with debounced writes.
 export class JsonStore {
-  constructor(file) {
+  constructor(file, { mode } = {}) {
     this.file = file;
+    this.mode = mode; // e.g. 0o600 when it holds secrets
     this.data = {};
     try {
       this.data = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -24,7 +25,7 @@ export class JsonStore {
   flush() {
     clearTimeout(this.timer);
     this.timer = setTimeout(() => {
-      fs.writeFile(this.file + '.tmp', JSON.stringify(this.data), (err) => {
+      fs.writeFile(this.file + '.tmp', JSON.stringify(this.data), { mode: this.mode }, (err) => {
         if (!err) fs.rename(this.file + '.tmp', this.file, () => {});
       });
     }, 500);

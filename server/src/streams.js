@@ -7,10 +7,16 @@ import * as nzb from './newznab.js';
 import * as ns from './nzbstream.js';
 import * as tmdb from './tmdb.js';
 import * as releases from './releases.js';
+import path from 'node:path';
 import { progress } from './library.js';
+import { JsonStore } from './store.js';
 
 const items = new Map(); // id -> item
 const nzbCache = new Map(); // release id -> xml
+// Releases being downloaded, so a browser resuming one after a server restart still finds it.
+// NZB links carry indexer API keys: only the server's user may read the file.
+const downloads = new JsonStore(path.join(config.dataDir, 'downloads.json'), { mode: 0o600 });
+const DOWNLOAD_KEEP_MS = 7 * 24 * 3600_000;
 
 export const titleKey = ({ type, tmdbId, season, episode }) =>
   type === 'tv' ? `tv:${tmdbId}:${season}:${episode}` : `movie:${tmdbId}`;
@@ -75,6 +81,10 @@ export async function prepare(releaseId, title) {
     kind: title.type === 'tv' ? 'tv' : 'movie',
     parsed: rel.parsed,
     container: opened.container,
+    // Saved downloads are named after the release: the file inside is often obfuscated.
+    saveAs: `${rel.title.replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_')}.${opened.container}`,
+    missing: opened.missing,
+    title,
     meta,
     episodeMeta: ep,
     position: p?.position || 0,
@@ -108,4 +118,19 @@ export async function auto(title, caps, { maxTries = 6 } = {}) {
   throw err;
 }
 
-export const publicItem = ({ stream: _s, path: _p, ...pub }) => pub;
+export const publicItem = ({ stream: _s, path: _p, missing: _m, title: _t, ...pub }) => pub;
+
+/** The opened release behind a download URL, opening it again if the server restarted since. */
+export async function forDownload(id) {
+  const now = Date.now();
+  for (const [k, d] of Object.entries(downloads.data)) if (now - d.at > DOWNLOAD_KEEP_MS) downloads.delete(k);
+  let item = items.get(id);
+  if (!item) {
+    const saved = downloads.get(id);
+    if (!saved) return null;
+    if (!nzb.getRelease(saved.release.id)) nzb.restoreRelease(saved.release);
+    item = await prepare(saved.release.id, saved.title);
+  }
+  downloads.set(id, { at: now, release: nzb.getRelease(item.releaseId), title: item.title });
+  return item;
+}

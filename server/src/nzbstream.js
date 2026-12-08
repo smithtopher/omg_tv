@@ -511,7 +511,9 @@ export async function open(xml, want = {}) {
   }
 
   if (!/\.\w{2,4}$/.test(name) || !VIDEO_EXT.test(name)) name = `${set.key}.${container}`;
-  return { source, name, size: source.size, container, kind, encrypted, files: set.files.length, health };
+  // Missing articles are zero-filled so playback carries on; a download checks this and stops instead.
+  const missing = () => posted.reduce((n, p) => n + p.missing, 0);
+  return { source, name, size: source.size, container, kind, encrypted, files: set.files.length, health, missing };
 }
 
 export { readBytes };

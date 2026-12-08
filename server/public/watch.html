@@ -69,7 +69,7 @@
   @media (max-width: 720px) { .ep { grid-template-columns: 1fr } }
 
   .rels { margin-top: 14px; display: grid; gap: 6px }
-  .rel { display: grid; grid-template-columns: 1fr auto auto; gap: 12px; align-items: center; padding: 9px 12px; border-radius: 9px; background: var(--panel); border: 1px solid var(--line) }
+  .rel { display: grid; grid-template-columns: 1fr auto auto auto; gap: 12px; align-items: center; padding: 9px 12px; border-radius: 9px; background: var(--panel); border: 1px solid var(--line) }
   .rel .n { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; word-break: break-all } .rel .i { color: var(--mute); font-size: 12px }
   .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 20px }
 
@@ -401,12 +401,35 @@ function releaseList(type, tmdbId, ep, label) {
       h('div', {}, h('div', { class: 'n' }, r.title), h('div', { class: 'i' },
         [fmtSize(r.size), r.indexer, r.grabs != null ? `${r.grabs} grabs` : null, r.pack ? 'season pack' : null, r.pubDate ? r.pubDate.slice(0, 10) : null].filter(Boolean).join(' · '))),
       h('button', { class: 'primary', onclick: () => playStream({ type, tmdbId, ...(ep || {}), releaseId: r.id, label }) }, 'Play'),
-      SAB ? h('button', { onclick: async (e) => {
+      h('button', { title: 'Save the video file to this device, as it is', onclick: (e) => saveRelease(e.target, { type, tmdbId, ...(ep || {}), releaseId: r.id }) }, '⤓ Save'),
+      SAB ? h('button', { title: 'Download on the server with SABnzbd', onclick: async (e) => {
         const b = e.target; b.disabled = true; b.textContent = 'Sending…';
         try { await api('POST', '/api/grab', { id: r.id }); b.textContent = 'Sent'; } catch (err) { b.textContent = 'Failed'; b.title = err.message; b.disabled = false; }
-      } }, 'Download') : h('span'))));
+      } }, 'To SABnzbd') : h('span'))));
   }).catch((e) => box.replaceChildren(h('p', { class: 'msg bad' }, e.message)));
   return box;
+}
+
+// Open the release on the server (checks it can be read), then let the browser download the file.
+async function saveRelease(b, body) {
+  b.disabled = true;
+  const was = b.textContent;
+  b.textContent = 'Opening…';
+  try {
+    const item = await api('POST', '/api/stream', body, { timeout: 150000 });
+    const a = h('a', { href: `/download/${item.id}/${encodeURIComponent(item.saveAs)}?token=${encodeURIComponent(token)}`, download: item.saveAs });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    b.textContent = 'Saving';
+    b.title = `${item.saveAs} (${fmtSize(item.size)}): see your browser's downloads`;
+    setTimeout(() => { b.textContent = was; b.disabled = false; }, 5000);
+  } catch (err) {
+    b.textContent = 'Failed';
+    b.title = err.message;
+    b.disabled = false;
+    alert(`Can't save this release: ${err.message}`);
+  }
 }
 
 async function pageMovie(id) {
