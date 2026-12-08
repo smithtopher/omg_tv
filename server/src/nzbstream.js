@@ -7,6 +7,7 @@
 // Compressed or encrypted archives can't be streamed; we report why and the caller moves on.
 import { XMLParser } from 'fast-xml-parser';
 import crypto from 'node:crypto';
+import os from 'node:os';
 import * as nntp from './nntp.js';
 
 const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '' });
@@ -18,7 +19,10 @@ const VIDEO_EXT = /\.(mkv|mp4|m4v|avi|ts|m2ts|mov|webm|wmv|mpg)$/i;
 const JUNK_EXT = /\.(par2|nfo|sfv|srr|nzb|jpg|jpeg|png|txt|url|exe|srt|sub|idx)$/i;
 
 // ---- article cache (shared across streams so seeks and re-probes are cheap) -----------
-const CACHE_MAX = 400; // ≈ 280 MB of decoded parts
+// About 10% of the machine's memory, in parts of ≈ 800 KB: 400 (≈ 320 MB) on 4 GB and up, ≈ 115 on a
+// 1 GB VPS, where 400 got the server killed for running out of memory. Enough for each stream's
+// look-ahead (PREFETCH parts) plus some going back.
+const CACHE_MAX = Math.max(64, Math.min(400, Math.round(os.totalmem() * 0.1 / 800e3)));
 const cache = new Map(); // message-id -> Promise<part>
 
 function fetchPart(id) {

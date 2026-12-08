@@ -5,12 +5,17 @@ import net from 'node:net';
 import { config, events } from './config.js';
 
 const CRLF_DOT_CRLF = Buffer.from('\r\n.\r\n');
+const EMPTY = Buffer.alloc(0);
 
 class Conn {
   constructor(server) {
     this.server = server;
     this.sock = null;
-    this.buf = Buffer.alloc(0);
+    // Received bytes not yet consumed: buf is a view of mem[start, start + buf.length). mem grows by
+    // doubling, so an ~750 KB article costs a few copies instead of one per socket chunk.
+    this.mem = EMPTY;
+    this.start = 0;
+    this.buf = EMPTY;
     this.waiter = null; // { multiline, resolve, reject }
     this.dead = false;
   }
@@ -50,8 +55,28 @@ class Conn {
   }
 
   onData(d) {
-    this.buf = this.buf.length ? Buffer.concat([this.buf, d]) : d;
+    const len = this.buf.length;
+    if (!len) {
+      this.mem = d;
+      this.start = 0;
+    } else {
+      if (this.start + len + d.length > this.mem.length) {
+        // Socket chunks are never written into: a chunk used as mem is full, so this always copies first.
+        const mem = Buffer.allocUnsafe(Math.max(2 * (len + d.length), 64 * 1024));
+        this.mem.copy(mem, 0, this.start, this.start + len);
+        this.mem = mem;
+        this.start = 0;
+      }
+      d.copy(this.mem, this.start + len);
+    }
+    this.buf = this.mem.subarray(this.start, this.start + len + d.length);
     this.check();
+  }
+
+  consume(n) {
+    this.start += n;
+    this.buf = this.buf.subarray(n);
+    if (!this.buf.length) { this.mem = EMPTY; this.start = 0; this.buf = EMPTY; } // let the big buffer go
   }
 
   check() {
@@ -62,7 +87,7 @@ class Conn {
     const line = this.buf.subarray(0, eol).toString('latin1');
     const multi = w.multiline && /^2(22|20|21|15)/.test(line); // body/article/head/list carry data
     if (!multi) {
-      this.buf = this.buf.subarray(eol + 2);
+      this.consume(eol + 2);
       this.waiter = null;
       return w.resolve({ line });
     }
@@ -77,8 +102,9 @@ class Conn {
         return;
       }
     }
-    const data = Buffer.from(this.buf.subarray(eol + 2, end + 2)); // include final CRLF of last line
-    this.buf = this.buf.subarray(end + 5);
+    // A view, not a copy: bytes already received are never overwritten (new ones go after them).
+    const data = this.buf.subarray(eol + 2, end + 2); // include final CRLF of last line
+    this.consume(end + 5);
     this.waiter = null;
     w.resolve({ line, data });
   }
