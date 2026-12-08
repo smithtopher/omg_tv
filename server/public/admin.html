@@ -590,8 +590,8 @@ async function loadActivity() {
   $('sys').textContent = [
     s.maintenance ? 'MAINTENANCE MODE' : null,
     `${playing} playing` + (a.active.length > playing ? `, ${a.active.length - playing} paused` : ''),
-    `Usenet connections ${s.usenet.busy}/${s.usenet.max} in use` + (s.usenet.waiting ? ` (${s.usenet.waiting} waiting)` : ''),
-    s.relay?.enabled ? `Relay ${s.relay.open}/${s.relay.max}` + (s.relay.error ? ' (not running)' : '') : null,
+    `Usenet ${s.usenet.busy} busy, ${s.usenet.open} open of ${s.usenet.max}` + (s.usenet.waiting ? ` (${s.usenet.waiting} waiting)` : ''),
+    s.relay?.enabled ? `Relay ${s.relay.open} open of ${s.relay.max}` + (s.relay.error ? ' (not running)' : '') : null,
     `CPU load ${s.load} on ${s.cpus} core${s.cpus > 1 ? 's' : ''}`,
     `${fmtBytes(s.memory.free)} memory free`,
     s.disk ? `${fmtBytes(s.disk.free)} disk free` + (s.disk.free < 3e9 ? ' (low: conversions stop below 2 GB)' : '') : null,
