@@ -81,7 +81,7 @@ class MaintenanceException(val note: String) : ApiException("The server is down 
 object Api {
     var baseUrl: String = ""
     var token: String = ""
-    /** Who this TV is signed in as (empty if paired with the old shared code). */
+    /** Who this TV is signed in as. */
     var email: String = ""
 
     fun load(ctx: Context) {

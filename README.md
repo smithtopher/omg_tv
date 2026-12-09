@@ -92,8 +92,8 @@ wrong codes, or delete them (their devices are unpaired, and they'd have to ask 
 - Codes are stored hashed. Obvious ones (`123456`, `111111`, `121212`…) are refused. After 10
   wrong codes an account is locked until you unlock it; devices already signed in keep working.
 - Accounts are kept in `accounts.json` in the settings folder.
-- The old shared **pairing code** (under "Shared pairing code" on the setup page) still works for
-  TV apps older than 0.8, and will be retired.
+- The old shared pairing code is gone (since 0.8.11). Devices paired with it were unpaired; TV apps
+  older than 0.8 must be updated, then sign in with an email and code.
 
 ## Watch on a computer
 
@@ -169,9 +169,7 @@ server: Apple VideoToolbox, NVIDIA NVENC, Intel Quick Sync, AMD AMF, VA-API, or 
   and stops all streams. TVs and browsers show "Down for maintenance" with your optional note,
   check every 15 seconds, and pick up where they were when you end it. It stays on across restarts.
 - Wrong codes and admin passwords back off per address: 3 free tries, then a wait of 30 s, 1 min,
-  2 min… up to an hour. On top of that, an account locks after 10 wrong codes, and after 20 wrong
-  shared pairing codes in total, from anywhere, the shared code stops working until you click
-  **New code**.
+  2 min… up to an hour. On top of that, an account locks after 10 wrong codes.
 - Rate limits: each paired device gets about 4 API requests a second (bursts of 120), 20 indexer
   searches a minute and 150 an hour (indexers cap your API calls), and 30 playback starts a
   minute. Each device can run at most 2 conversions at once. Requests with a wrong key and poster

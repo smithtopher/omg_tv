@@ -1,6 +1,6 @@
 // Rate limits and back-offs, kept in memory (a restart clears them).
 //
-// - Back-off for guesses (pairing code, admin password), per address: a few free tries, then a
+// - Back-off for guesses (sign-in codes, admin password), per address: a few free tries, then a
 //   lock-out that doubles with each further wrong guess, up to an hour. A right guess clears it;
 //   so does a day without guessing.
 // - Request budgets (token buckets): per address for requests without a valid key and for poster

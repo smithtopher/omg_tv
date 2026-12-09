@@ -9,7 +9,7 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import { execFile } from 'node:child_process';
 import {
-  config, getSettings, saveSettings, setAdminPassword, checkAdminPassword, newPairingCode, rotateAccessToken,
+  config, getSettings, saveSettings, setAdminPassword, checkAdminPassword, rotateAccessToken,
   addDevice, removeDevice, removeAccountDevices,
   readSabnzbd, sabIniPath, findTool, normaliseIndexerUrl, VERSION,
 } from './config.js';
@@ -70,17 +70,6 @@ function wrong(res, backoff, ip, status, error) {
   const lock = backoff.fail(ip);
   json(res, status, { error: lock ? `${error}. Too many wrong tries: wait ${limits.fmt(lock)} before trying again.` : error },
     lock ? { 'Retry-After': String(Math.ceil(lock / 1000)) } : {});
-}
-
-// The per-IP throttle doesn't stop guessing spread over many addresses, so the code also stops
-// working after this many wrong guesses in total, until a new one is made on the setup page.
-// That caps an attacker's chance of guessing a 6-digit code at 1 in 50,000.
-const MAX_PAIR_FAILS = 20;
-const pairFails = { code: null, n: 0 };
-function pairingLocked() {
-  const code = getSettings().pairingCode;
-  if (pairFails.code !== code) Object.assign(pairFails, { code, n: 0 });
-  return pairFails.n >= MAX_PAIR_FAILS;
 }
 
 // Paired devices: last time each was seen (kept in memory, not written to disk on every request).
@@ -218,8 +207,6 @@ async function status() {
     hostname: os.hostname(),
     port: config.port,
     urls: lanUrls(),
-    pairingCode: s.pairingCode,
-    pairingLocked: pairingLocked(),
     pendingAccounts: accounts.pendingCount(),
     maintenance: maintenance.state(),
     configured: {
@@ -378,23 +365,13 @@ export async function handle(req, res, url) {
     return true;
   }
 
-  // Pairing: exchange someone's email and code (or, from apps before 0.8, the shared 6-digit code
-  // shown on the setup page) for a token of this device's own.
+  // Pairing: exchange someone's email and code for a token of this device's own. (Apps before 0.8
+  // sent only the old shared code, which is gone: they're told to update.)
   if (req.method === 'POST' && p === '/api/pair') {
     if (lockedOut(res, limits.pairing, ip, 'codes')) return true;
     const b = await body(req).catch(() => ({}));
     if (String(b.email || '').trim()) return pairAccount(req, res, ip, b), true;
-    if (pairingLocked()) return json(res, 423, { error: 'Pairing is locked after too many wrong codes. Make a new code on the setup page.' }), true;
-    const want = Buffer.from(String(getSettings().pairingCode));
-    const got = Buffer.from(String(b.code || '').trim());
-    if (got.length !== want.length || !crypto.timingSafeEqual(got, want)) {
-      if (++pairFails.n === MAX_PAIR_FAILS) console.warn(`[pair] ${MAX_PAIR_FAILS} wrong pairing codes: pairing locked until a new code is made`);
-      return wrong(res, limits.pairing, ip, 403, 'Wrong pairing code'), true;
-    }
-    limits.pairing.succeed(ip);
-    const name = deviceName(req);
-    console.log(`[pair] ${name} at ${ip} paired`);
-    return json(res, 200, { token: addDevice(name, ip), name: os.hostname() }), true;
+    return json(res, 400, { error: 'The shared pairing code no longer works. Update the app, then sign in with your email and code.' }), true;
   }
 
   if (!p.startsWith('/admin/api/')) return false;
@@ -462,7 +439,7 @@ export async function handle(req, res, url) {
       const r = applyEdit(await body(req));
       return json(res, 200, { ...publicSettings(), ...r }), true;
     }
-    // A browser signed in to this page can watch without typing the pairing code.
+    // A browser signed in to this page can watch without an account of its own.
     if (route === 'watch-token' && req.method === 'POST') {
       return json(res, 200, { token: addDevice(`${deviceName(req)} (setup sign-in)`, ip), name: os.hostname() }), true;
     }
@@ -485,8 +462,7 @@ export async function handle(req, res, url) {
       });
       return json(res, 200, { ...publicSettings(), message: `Imported from ${found.file}` }), true;
     }
-    if (route === 'pairing/new' && req.method === 'POST') { newPairingCode(); return json(res, 200, { pairingCode: getSettings().pairingCode }), true; }
-    if (route === 'unpair-all' && req.method === 'POST') { rotateAccessToken(); lastSeen.clear(); return json(res, 200, { pairingCode: getSettings().pairingCode }), true; }
+    if (route === 'unpair-all' && req.method === 'POST') { rotateAccessToken(); lastSeen.clear(); return json(res, 200, { ok: true }), true; }
     if (route === 'devices' && req.method === 'GET') {
       return json(res, 200, {
         devices: (getSettings().devices || []).map(({ id, name, ip: at, paired, accountId }) => ({

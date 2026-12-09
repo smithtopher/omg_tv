@@ -26,7 +26,6 @@ const RATE_WINDOW_MS = 30_000;
 const plays = new Map(); // `${deviceId}|${titleId}` -> play
 
 function deviceOf(device) {
-  if (device.legacy) return { id: 'legacy', name: 'TV (paired before 0.5)', email: null };
   return {
     id: device.id,
     name: (getSettings().devices || []).find((d) => d.id === device.id)?.name || device.name,

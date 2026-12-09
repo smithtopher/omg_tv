@@ -112,7 +112,6 @@ export function readSabnzbd() {
 
 // ---- settings ---------------------------------------------------------------------------
 
-const randomCode = () => String(crypto.randomInt(0, 1_000_000)).padStart(6, '0');
 
 function defaults() {
   return {
@@ -125,9 +124,8 @@ function defaults() {
     encoder: 'auto',
     ffmpegPath: '',
     adminPasswordHash: '',
-    accessToken: crypto.randomBytes(24).toString('base64url'),
-    pairingCode: randomCode(),
-    devices: [], // { id, name, ip, paired, tokenHash, accountId? }: each paired TV or browser has its own token
+    accessToken: crypto.randomBytes(24).toString('base64url'), // only for the server's own ffmpeg reads over loopback
+    devices: [], // { id, name, ip, paired, tokenHash, accountId | setup }: each paired TV or browser has its own token
   };
 }
 
@@ -188,6 +186,20 @@ try {
   writeSettings(settings);
 }
 if (env.PORT) settings.port = Number(env.PORT); // handy for running a second copy
+
+// The shared 6-digit pairing code is gone (since 0.8.11): people sign in with their own email and
+// code. Unpair every device paired with the shared code, and give the server's own key (which TVs
+// before 0.5 shared) a new value, so nothing handed out with either still works.
+if ('pairingCode' in settings) {
+  const devices = settings.devices || [];
+  const kept = devices
+    .filter((d) => d.accountId || d.setup || /\(setup sign-in\)$/.test(d.name || ''))
+    .map((d) => (d.accountId ? d : { ...d, setup: true }));
+  const { pairingCode, ...rest } = settings;
+  settings = { ...rest, devices: kept, accessToken: crypto.randomBytes(24).toString('base64url') };
+  writeSettings(settings);
+  console.log(`Shared pairing code retired: ${devices.length - kept.length} device(s) paired with it unpaired`);
+}
 
 // ---- tools (ffmpeg / ffprobe) -----------------------------------------------------------
 
@@ -253,7 +265,6 @@ function apply() {
     sab: { url: (s.sab?.url || '').replace(/\/+$/, ''), apiKey: s.sab?.apiKey || '' },
     mediaDirs: [...new Set(s.mediaDirs || [])],
     accessToken: s.accessToken,
-    pairingCode: s.pairingCode,
     encoder: s.encoder || 'auto',
     ffmpeg: findTool('ffmpeg'),
     ffprobe: findTool('ffprobe'),
@@ -276,18 +287,17 @@ export function saveSettings(patch) {
   return settings;
 }
 
-export const newPairingCode = () => saveSettings({ pairingCode: randomCode() });
-// Unpair everything: new server key (still used by TVs paired before per-device tokens), no devices, new code.
-export const rotateAccessToken = () => saveSettings({ accessToken: crypto.randomBytes(24).toString('base64url'), pairingCode: randomCode(), devices: [] });
+// Unpair everything: no devices, and a new internal key.
+export const rotateAccessToken = () => saveSettings({ accessToken: crypto.randomBytes(24).toString('base64url'), devices: [] });
 
 // ---- paired devices ----------------------------------------------------------------------
 // We keep only a hash of each device's token, so the settings file can't be used to impersonate one.
 const tokenHash = (t) => crypto.createHash('sha256').update(String(t)).digest('base64url');
 
-/** A new device key; `accountId` when it was paired with someone's email and code. */
+/** A new device key: `accountId` when paired with someone's email and code, else a browser signed in to the setup page. */
 export function addDevice(name, ip, accountId = null) {
   const token = crypto.randomBytes(24).toString('base64url');
-  const device = { id: crypto.randomBytes(6).toString('hex'), name, ip, paired: Date.now(), tokenHash: tokenHash(token), ...(accountId ? { accountId } : {}) };
+  const device = { id: crypto.randomBytes(6).toString('hex'), name, ip, paired: Date.now(), tokenHash: tokenHash(token), ...(accountId ? { accountId } : { setup: true }) };
   saveSettings({ devices: [...(settings.devices || []), device] });
   return token;
 }
@@ -299,12 +309,12 @@ export function removeAccountDevices(accountId) {
   return gone;
 }
 
-/** The device a token belongs to, { legacy: true } for the shared server key, or null. */
+/** The device a token belongs to, { internal: true } for the server's own key (loopback only), or null. */
 export function deviceForToken(token) {
   if (!token) return null;
   const h = tokenHash(token);
-  if (crypto.timingSafeEqual(Buffer.from(h), Buffer.from(tokenHash(settings.accessToken)))) return { legacy: true };
-  return (settings.devices || []).find((d) => d.tokenHash === h) || null;
+  if (crypto.timingSafeEqual(Buffer.from(h), Buffer.from(tokenHash(settings.accessToken)))) return { internal: true };
+  return (settings.devices || []).find((d) => d.tokenHash === h && (d.accountId || d.setup)) || null;
 }
 
 // Admin password (scrypt)

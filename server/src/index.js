@@ -359,8 +359,11 @@ const server = http.createServer(async (req, res) => {
 
   // Everything the TV uses needs the token it got when pairing.
   if ((p.startsWith('/api/') || p.startsWith('/media/') || p.startsWith('/hls/') || p.startsWith('/download/'))) {
-    const device = deviceForToken(req.headers['x-token'] || url.searchParams.get('token'));
     const ip = clientIp(req);
+    let device = deviceForToken(req.headers['x-token'] || url.searchParams.get('token'));
+    // The server's own key is only for ffmpeg/ffprobe reading a source over loopback.
+    const internal = !!device?.internal;
+    if (internal && !/^(127\.|::1$|::ffff:127\.)/.test(ip)) device = null;
     if (!device) {
       // Only failed requests count against the address, so a stale device can't lock out others there.
       const wait = limits.unauthorised.take(ip);
@@ -372,13 +375,11 @@ const server = http.createServer(async (req, res) => {
       const wait = limits.unauthorised.take(ip);
       return wait ? tooMany(res, wait) : send(res, 403, { error: 'This account is suspended. Ask the server\'s owner.', suspended: true });
     }
-    admin.sawDevice(device, ip);
-    // ffmpeg/ffprobe reading a source over loopback with the server key isn't a viewer.
-    const internal = device.legacy && /^(127\.|::1$)/.test(ip);
+    // ffmpeg/ffprobe reading a source isn't a viewer.
     if (!internal) {
+      admin.sawDevice(device, ip);
       Object.assign(req, { device, clientIp: ip });
-      // Devices paired before 0.5 share one key: give each address its own budget.
-      const wait = limits.forDevice(device.id || `legacy:${ip}`, req.method, p);
+      const wait = limits.forDevice(device.id, req.method, p);
       if (wait) return tooMany(res, wait);
     }
     if (maintenance.state() && !maintenance.allowed(req.method, p)) return send(res, 503, maintenance.body());
@@ -403,7 +404,7 @@ const server = http.createServer(async (req, res) => {
   }
   // Save a release to the device as it is (no conversion). The name at the end is only for the browser.
   if ((m = p.match(/^\/download\/(\w+)\/[^/]+$/)) && (req.method === 'GET' || req.method === 'HEAD')) {
-    const key = req.device.id || `legacy:${req.clientIp}`;
+    const key = req.device?.id || 'internal';
     if (req.method === 'GET' && (downloading.get(key) || 0) >= DOWNLOADS_PER_DEVICE) {
       return send(res, 429, { error: `At most ${DOWNLOADS_PER_DEVICE} downloads at a time on each device. Wait for one to finish.` });
     }
@@ -419,7 +420,7 @@ const server = http.createServer(async (req, res) => {
       downloading.set(key, (downloading.get(key) || 0) + 1);
       res.on('close', () => { const n = downloading.get(key) - 1; if (n > 0) downloading.set(key, n); else downloading.delete(key); });
       activity.request(req, res, item.id, 'download');
-      if (!req.headers.range) console.log(`[download] ${item.release} (${(item.size / 1e9).toFixed(2)} GB) to ${req.device.name || 'a device'}`);
+      if (!req.headers.range) console.log(`[download] ${item.release} (${(item.size / 1e9).toFixed(2)} GB) to ${req.device?.name || 'a device'}`);
     }
     return serveSource(req, res, item.stream, MIME[`.${item.container}`] || 'application/octet-stream', { filename: item.saveAs, missing: item.missing });
   }
@@ -461,7 +462,6 @@ server.listen(config.port, HOST, () => {
   const urls = admin.lanUrls();
   console.log(`${APP_NAME} server ${VERSION} on port ${config.port}`);
   console.log(`Setup page: ${urls[0] || `http://localhost:${config.port}`}  (also http://localhost:${config.port})`);
-  console.log(`TV pairing code: ${config.pairingCode}`);
   const missing = [!config.indexers.length && 'indexer', !config.nntp.host && 'Usenet provider', !config.tmdbKey && 'TMDB key', !config.ffmpeg && 'ffmpeg'].filter(Boolean);
   if (missing.length) console.log(`Still to set up: ${missing.join(', ')}`);
   console.log(`Settings: ${config.settingsFile}`);
