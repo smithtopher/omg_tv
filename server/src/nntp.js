@@ -18,6 +18,7 @@ class Conn {
     this.buf = EMPTY;
     this.waiter = null; // { multiline, resolve, reject }
     this.dead = false;
+    this.onDead = null; // set by the pool
   }
 
   async open() {
@@ -52,6 +53,7 @@ class Conn {
     const w = this.waiter;
     this.waiter = null;
     w?.reject(e);
+    this.onDead?.();
   }
 
   onData(d) {
@@ -166,12 +168,14 @@ async function acquire() {
   while (idle.length) {
     const c = idle.pop();
     if (!c.dead) return c;
+    live.delete(c);
     open--;
   }
   if (open < maxConns()) {
     open++;
     const c = new Conn(config.nntp);
     live.add(c);
+    c.onDead = () => forget(c);
     try {
       await c.open();
       return c;
@@ -183,6 +187,17 @@ async function acquire() {
     }
   }
   return new Promise((resolve, reject) => queue.push({ resolve, reject }));
+}
+
+// A connection that dies while idle (the provider or our 30 s timeout closes it between bursts)
+// leaves the pool at once. Forgetting it only when next picked left it in `live` forever: ~60 KB
+// per closed TLS socket, dozens every few minutes while streaming. A busy one is handled by release().
+function forget(c) {
+  const i = idle.indexOf(c);
+  if (i < 0) return;
+  idle.splice(i, 1);
+  live.delete(c);
+  open--;
 }
 
 function release(c) {
@@ -237,9 +252,7 @@ export async function stat(messageId) {
 }
 
 export function closeAll() {
-  for (const c of idle) { c.fail(new Error('shutdown')); live.delete(c); }
-  open -= idle.length;
-  idle.length = 0;
+  for (const c of [...idle]) c.fail(new Error('shutdown')); // each one forgets itself
 }
 
 // New provider details: drop pooled connections so the next request uses them.
