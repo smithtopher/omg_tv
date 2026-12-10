@@ -34,7 +34,6 @@ function fetchPart(id) {
   }
   p = nntp.body(id);
   p.catch(() => cache.delete(id));
-  p.then((v) => { p.bytes = v.data.length; p.backing = v.data.buffer.byteLength; }, () => {});
   cache.set(id, p);
   while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
   return p;
@@ -524,10 +523,3 @@ function missingCounter(posted) {
 }
 
 export { readBytes };
-
-/** Debug (memory): the article cache, and the memory its parts keep alive (backing ≥ bytes). */
-export const memStats = () => {
-  let bytes = 0, backing = 0;
-  for (const p of cache.values()) { bytes += p.bytes || 0; backing += p.backing || 0; }
-  return { parts: cache.size, partsMB: +(bytes / 1e6).toFixed(1), backingMB: +(backing / 1e6).toFixed(1), max: CACHE_MAX };
-};

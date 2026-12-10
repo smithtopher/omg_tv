@@ -311,9 +311,3 @@ export function yDecode(raw) {
   const end = ypart ? Number(ypart.end) : total;
   return { data: out.subarray(0, o), begin, end, total, name: ybegin.name || '' };
 }
-
-/** Debug (memory): connections and the receive buffers they hold. */
-export const memStats = () => ({
-  conns: live.size, idle: idle.length, waiting: queue.length,
-  bufMB: +([...live].reduce((n, c) => n + (c.mem?.length || 0), 0) / 1e6).toFixed(1),
-});

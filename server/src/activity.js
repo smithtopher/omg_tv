@@ -187,6 +187,3 @@ export function snapshot() {
 setInterval(sweep, 5_000).unref();
 prune();
 setInterval(prune, 24 * 3600_000).unref();
-
-/** Debug (memory). */
-export const memStats = () => ({ plays: plays.size });
