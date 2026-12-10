@@ -34,6 +34,7 @@ function fetchPart(id) {
   }
   p = nntp.body(id);
   p.catch(() => cache.delete(id));
+  p.then((v) => { p.bytes = v.data.length; p.backing = v.data.buffer.byteLength; }, () => {});
   cache.set(id, p);
   while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
   return p;
@@ -511,9 +512,22 @@ export async function open(xml, want = {}) {
   }
 
   if (!/\.\w{2,4}$/.test(name) || !VIDEO_EXT.test(name)) name = `${set.key}.${container}`;
-  // Missing articles are zero-filled so playback carries on; a download checks this and stops instead.
-  const missing = () => posted.reduce((n, p) => n + p.missing, 0);
-  return { source, name, size: source.size, container, kind, encrypted, files: set.files.length, health, missing };
+  return { source, name, size: source.size, container, kind, encrypted, files: set.files.length, health, missing: missingCounter(posted) };
+}
+
+// Missing articles are zero-filled so playback carries on; a download checks this and stops instead.
+// Made out here on purpose: a closure inside open() would share open()'s scope, keeping the first
+// article of every file (`firsts`, ≈ 0.8 MB each) alive for as long as the stream is known. That
+// leaked ~30–60 MB per release opened, until the server ran out of memory.
+function missingCounter(posted) {
+  return () => posted.reduce((n, p) => n + p.missing, 0);
 }
 
 export { readBytes };
+
+/** Debug (memory): the article cache, and the memory its parts keep alive (backing ≥ bytes). */
+export const memStats = () => {
+  let bytes = 0, backing = 0;
+  for (const p of cache.values()) { bytes += p.bytes || 0; backing += p.backing || 0; }
+  return { parts: cache.size, partsMB: +(bytes / 1e6).toFixed(1), backingMB: +(backing / 1e6).toFixed(1), max: CACHE_MAX };
+};

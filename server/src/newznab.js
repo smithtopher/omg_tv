@@ -200,3 +200,6 @@ export async function tvSearch({ tvdbid, q, season, ep, limit = 100 }) {
     return text;
   }, { enrichMeta: false });
 }
+
+/** Debug (memory). */
+export const memStats = () => ({ releases: releaseCache.size });

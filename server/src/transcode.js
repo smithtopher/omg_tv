@@ -336,3 +336,6 @@ setInterval(() => {
     else prune(s);
   }
 }, 15_000).unref();
+
+/** Debug (memory). */
+export const memStats = () => ({ conversions: sessions.size });
