@@ -134,10 +134,3 @@ export async function forDownload(id) {
   downloads.set(id, { at: now, release: nzb.getRelease(item.releaseId), title: item.title });
   return item;
 }
-
-/** Debug (memory): what this module holds. */
-export const memStats = () => ({
-  items: items.size,
-  nzbs: nzbCache.size,
-  nzbMB: +([...nzbCache.values()].reduce((n, x) => n + x.length, 0) / 1e6).toFixed(1),
-});

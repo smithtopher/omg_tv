@@ -21,7 +21,6 @@ import * as maintenance from './maintenance.js';
 import * as limits from './ratelimit.js';
 import * as accounts from './accounts.js';
 import './relay.js'; // starts the Usenet relay if it's switched on
-import './memlog.js'; // debug: memory every 10 min
 
 const DISCOVERY_PORT = 32515;
 
