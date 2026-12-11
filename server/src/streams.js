@@ -31,8 +31,24 @@ export const idFor = (t) => hashId(titleKey(t));
 const streamIdFor = (t, releaseId) => hashId(`${titleKey(t)}|${releaseId}`);
 
 export function get(id) {
-  return items.get(id);
+  const item = items.get(id);
+  if (item) item.used = Date.now();
+  return item;
 }
+
+// Opened streams stay known while anyone might come back to them (a paused player, a resumed
+// download), then are forgotten so they don't pile up between restarts (≈ 0.5 MB each: the NZB's
+// segment list). A player asking for a forgotten id gets "unknown media id" and opens it again;
+// a download reopens its release from downloads.json.
+const STREAM_KEEP_MS = 2 * 24 * 3600_000;
+const PRUNE_EVERY_MS = 3600_000;
+function prune() {
+  const old = Date.now() - STREAM_KEEP_MS;
+  let n = 0;
+  for (const [id, item] of items) if (item.used < old) { items.delete(id); n++; }
+  if (n) console.log(`[stream] forgot ${n} stream${n === 1 ? '' : 's'} unused for 2 days; ${items.size} still open`);
+}
+setInterval(prune, PRUNE_EVERY_MS).unref();
 
 export function progressFor(t) {
   const p = progress.get(idFor(t));
@@ -90,6 +106,7 @@ export async function prepare(releaseId, title) {
     position: p?.position || 0,
     duration: p?.duration || null,
     watched: !!p?.watched,
+    used: Date.now(),
   };
   items.set(id, item);
   console.log(`[stream ${id}] ${rel.title} → ${opened.kind}${opened.encrypted ? '+aes' : ''}/${opened.container} ${(opened.size / 1e9).toFixed(2)} GB, ${opened.files} files, ready in ${Date.now() - t0} ms`);
@@ -118,7 +135,7 @@ export async function auto(title, caps, { maxTries = 6 } = {}) {
   throw err;
 }
 
-export const publicItem = ({ stream: _s, path: _p, missing: _m, title: _t, ...pub }) => pub;
+export const publicItem = ({ stream: _s, path: _p, missing: _m, title: _t, used: _u, ...pub }) => pub;
 
 /** The opened release behind a download URL, opening it again if the server restarted since. */
 export async function forDownload(id) {
