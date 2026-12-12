@@ -183,6 +183,10 @@ async function acquire() {
       open--;
       live.delete(c);
       c.fail(e);
+      // The slot is free again: let someone waiting try it, or they'd wait forever when every new
+      // connection fails (e.g. the provider refusing logins): nothing else would ever wake them.
+      const w = queue.shift();
+      if (w) acquire().then(w.resolve, w.reject);
       throw e;
     }
   }
