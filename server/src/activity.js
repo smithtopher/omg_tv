@@ -159,6 +159,14 @@ export function clearHistory() {
   try { fs.rmSync(HISTORY, { force: true }); } catch {}
 }
 
+/** How many plays had a request in the last 30 s. */
+export function playingCount() {
+  const now = Date.now();
+  let n = 0;
+  for (const p of plays.values()) if (now - p.last < PLAYING_MS) n++;
+  return n;
+}
+
 export function snapshot() {
   const now = Date.now();
   const active = [...plays.values()].sort((a, b) => a.start - b.start).map((p) => ({

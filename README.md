@@ -164,6 +164,9 @@ server: Apple VideoToolbox, NVIDIA NVENC, Intel Quick Sync, AMD AMF, VA-API, or 
   it's being played, whose account it is, the bitrate, and how busy the server is. A history of plays is kept for 30 days
   in `history.jsonl` in the settings folder; **Clear history** deletes it. `GEOIP=off` skips the
   location database (a ~60 MB download).
+- **Server** on the setup page charts the computer's CPU, memory, swap and free disk over the last
+  hour, day or week, next to WTFlicks' own share. One sample a minute goes to `metrics.jsonl` in the
+  settings folder (about 1 MB for the 7 days kept), so the history survives restarts and crashes.
 - **Maintenance mode** on the setup page takes the server offline, e.g. to have all your Usenet
   connections for something else. It closes every Usenet connection at once (even mid-download)
   and stops all streams. TVs and browsers show "Down for maintenance" with your optional note,

@@ -22,6 +22,7 @@ import { recent, LOG_FILE } from './log.js';
 import { clientIp, isHttps, adminAllowed, deviceName, isPrivate } from './net.js';
 import { locate } from './geoip.js';
 import * as activity from './activity.js';
+import * as metrics from './metrics.js';
 import * as maintenance from './maintenance.js';
 import * as limits from './ratelimit.js';
 import * as accounts from './accounts.js';
@@ -449,6 +450,10 @@ export async function handle(req, res, url) {
       return json(res, 200, { maintenance: maintenance.state() }), true;
     }
     if (route === 'activity' && req.method === 'GET') return json(res, 200, activity.snapshot()), true;
+    if (route === 'metrics' && req.method === 'GET') {
+      const hours = Math.min(168, Math.max(1, Number(url.searchParams.get('hours')) || 24));
+      return json(res, 200, metrics.series(hours)), true;
+    }
     if (route === 'history' && req.method === 'DELETE') { activity.clearHistory(); return json(res, 200, { ok: true }), true; }
     if (route === 'logs' && req.method === 'GET') return json(res, 200, { lines: recent() }), true;
     if (route === 'import-sab' && req.method === 'POST') {

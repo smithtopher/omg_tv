@@ -68,6 +68,22 @@
   .hide { display: none !important }
   a { color: var(--acc) }
   details summary { cursor: pointer; color: var(--mute) }
+  .rng { display: flex; gap: 6px; margin: 6px 0 4px }
+  .rng button { padding: 3px 10px; font-size: 13px }
+  .rng button.on { border-color: var(--acc); color: var(--acc) }
+  .charts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 10px }
+  @media (max-width: 640px) { .charts { grid-template-columns: 1fr } }
+  .chart { position: relative; background: #140f1b; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px 6px }
+  .chart .hd { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap }
+  .chart .hd b { font-size: 14px }
+  .chart .hd .now { font-size: 13px; color: var(--fg) }
+  .chart .lg { margin-left: auto; font-size: 12px; color: var(--mute); display: flex; gap: 10px }
+  .chart .lg i, .tip i { display: inline-block; width: 12px; height: 2px; border-radius: 1px; vertical-align: middle; margin-right: 4px }
+  .chart svg { display: block; width: 100%; height: 130px; touch-action: pan-y }
+  .chart svg text { fill: var(--mute); font-size: 10px }
+  .tip { position: absolute; pointer-events: none; background: var(--panel2); border: 1px solid var(--line); border-radius: 8px; padding: 6px 9px;
+         font-size: 12px; line-height: 1.45; white-space: nowrap; z-index: 2; box-shadow: 0 4px 14px #0008 }
+  .tip b { color: var(--fg) } .tip .sub { color: var(--mute) }
 </style>
 </head>
 <body>
@@ -102,6 +118,14 @@
         <div class="actions"><button id="clearHist">Clear history</button></div>
       </details>
       <p class="muted" style="margin-bottom:0">Locations are approximate, looked up on this server with <a href="https://db-ip.com" target="_blank" rel="noopener">IP Geolocation by DB-IP</a>.</p>
+    </section>
+
+    <section id="srvBox">
+      <h2>Server</h2>
+      <p class="muted" style="margin:0">This computer's CPU, memory and disk, sampled once a minute and kept for 7 days. Longer ranges show the peak of each stretch. Dashed lines: the server started.</p>
+      <div class="rng" id="rng"><button data-h="1">1 h</button><button data-h="24">24 h</button><button data-h="168">7 days</button></div>
+      <div class="charts" id="charts"></div>
+      <p class="muted hide" id="chartsEmpty">No samples yet: the first one is taken a minute after the server starts.</p>
     </section>
 
     <section id="peopleBox">
@@ -312,6 +336,7 @@ async function start() {
   $('logout').classList.remove('hide');
   $('watchLink').classList.remove('hide');
   await Promise.all([loadSettings(), loadStatus(), loadActivity()]);
+  loadMetrics().catch(() => {});
 }
 
 const keyPlaceholder = (set, hint) => (set ? `saved ${hint || ''} (leave blank to keep)` : '');
@@ -611,6 +636,169 @@ $('clearHist').onclick = (e) => busy(e.target, async () => {
   await api('history', { method: 'DELETE' });
   await loadActivity();
 });
+
+// ---- server charts ----
+// Hand-drawn SVG: one line (or a shaded area) per series, a shared crosshair, a tooltip on hover.
+const C1 = '#e8771a', C2 = '#3b8fe0'; // checked for colour-blind separation on this background
+const pctFmt = (v) => (v == null ? '—' : (v < 10 ? v.toFixed(1) : Math.round(v)) + '%');
+const memFmt = (b) => (b == null ? '—' : b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : Math.round(b / 1e6) + ' MB');
+const axFmt = (b) => (!b ? '0' : b >= 100e9 ? Math.round(b / 1e9) + ' GB' : b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round(b / 1e6) + ' MB');
+let M = null, hoverI = null;
+let hours = Number(localStorage.getItem('wtflicks.chartHours')) || 24;
+const SVGNS = 'http://www.w3.org/2000/svg';
+const svgEl = (tag, attrs) => { const e = document.createElementNS(SVGNS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
+
+function chartDefs() {
+  const t = M.totals;
+  const defs = [
+    { title: 'CPU', max: 100, fmt: pctFmt, series: [{ col: 'cpu', label: 'Whole computer', color: C1, area: true }, { col: 'serverCpu', label: 'WTFlicks', color: C2 }],
+      note: `of ${t.cpus} core${t.cpus > 1 ? 's' : ''}` },
+    { title: 'Memory', max: t.mem, fmt: memFmt, series: [{ col: 'memUsed', label: 'Used', color: C1, area: true }, { col: 'serverMem', label: 'WTFlicks', color: C2 }],
+      note: `of ${memFmt(t.mem)}` },
+  ];
+  if (t.swap) defs.push({ title: 'Swap', max: t.swap, fmt: memFmt, series: [{ col: 'swapUsed', label: 'Used', color: C1, area: true }], note: `of ${memFmt(t.swap)}` });
+  if (t.disk) defs.push({ title: 'Disk free', max: t.disk, fmt: memFmt, series: [{ col: 'diskFree', label: 'Free', color: C1, area: true }], note: `of ${memFmt(t.disk)}`,
+    ref: { v: 2 * 1024 ** 3, label: 'conversions stop' } });
+  return defs;
+}
+
+const charts = [];
+function renderCharts() {
+  if (!M) return;
+  const box = $('charts');
+  $('chartsEmpty').classList.toggle('hide', M.rows.length > 0);
+  box.classList.toggle('hide', !M.rows.length);
+  const col = Object.fromEntries(M.columns.map((c, i) => [c, i]));
+  const rows = M.rows;
+  const t1 = M.now, t0 = t1 - hours * 3600_000;
+  box.replaceChildren();
+  charts.length = 0;
+  for (const d of chartDefs()) {
+    const card = document.createElement('div'); card.className = 'chart';
+    const hd = document.createElement('div'); hd.className = 'hd';
+    const ttl = document.createElement('b'); ttl.textContent = d.title;
+    const now = document.createElement('span'); now.className = 'now';
+    const last = rows[rows.length - 1];
+    now.textContent = d.series.map((s, k) => (k ? s.label + ' ' : '') + d.fmt(last?.[col[s.col]]) + (k ? '' : ' ' + d.note)).join(' · ');
+    hd.append(ttl, now);
+    if (d.series.length > 1) {
+      const lg = document.createElement('span'); lg.className = 'lg';
+      for (const s of d.series) { const x = document.createElement('span'); x.innerHTML = `<i style="background:${s.color}"></i>`; x.append(s.label); lg.append(x); }
+      hd.append(lg);
+    }
+    const svg = svgEl('svg', {});
+    card.append(hd, svg);
+    box.append(card);
+    const W = svg.clientWidth || 400, H = 130, L = 50, R = 4, T = 6, B = 16;
+    svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    const x = (t) => L + ((t - t0) / (t1 - t0)) * (W - L - R);
+    const y = (v) => T + (1 - Math.min(1, Math.max(0, v / d.max))) * (H - T - B);
+    // grid + y labels
+    for (const f of [0, 0.5, 1]) {
+      svg.append(svgEl('line', { x1: L, x2: W - R, y1: y(f * d.max), y2: y(f * d.max), stroke: '#2d2438', 'stroke-width': 1 }));
+      const lab = svgEl('text', { x: L - 6, y: y(f * d.max) + 3, 'text-anchor': 'end' }); lab.textContent = d.max === 100 ? Math.round(f * 100) + '%' : axFmt(f * d.max); svg.append(lab);
+    }
+    // x labels
+    const nx = W < 480 ? 2 : 3;
+    for (let k = 0; k <= nx; k++) {
+      const t = t0 + (k / nx) * (t1 - t0), dt = new Date(t);
+      const lab = svgEl('text', { x: x(t), y: H - 3, 'text-anchor': k === 0 ? 'start' : k === nx ? 'end' : 'middle' });
+      lab.textContent = hours > 24 ? dt.toLocaleDateString([], { weekday: 'short', day: 'numeric' }) : dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      svg.append(lab);
+    }
+    if (d.ref && d.ref.v < d.max) {
+      svg.append(svgEl('line', { x1: L, x2: W - R, y1: y(d.ref.v), y2: y(d.ref.v), stroke: '#f87171', 'stroke-width': 1, 'stroke-dasharray': '4 3' }));
+      const lab = svgEl('text', { x: W - R - 2, y: y(d.ref.v) - 3, 'text-anchor': 'end' }); lab.textContent = d.ref.label; svg.append(lab);
+    }
+    // restarts
+    for (const r of rows) if (r[col.start]) svg.append(svgEl('line', { x1: x(r[0]), x2: x(r[0]), y1: T, y2: H - B, stroke: '#a49cb0', 'stroke-width': 1, 'stroke-dasharray': '2 3', opacity: 0.6 }));
+    // series; a gap of more than 3 samples (server off) breaks the line
+    for (const s of d.series) {
+      const segs = [[]];
+      let prevT = null;
+      for (const r of rows) {
+        const v = r[col[s.col]];
+        if (v == null || (prevT != null && r[0] - prevT > 3 * M.every)) { if (segs.at(-1).length) segs.push([]); }
+        if (v != null) segs.at(-1).push([x(r[0]), y(v)]);
+        prevT = r[0];
+      }
+      for (const pts of segs) {
+        if (!pts.length) continue;
+        const line = pts.map((p, i) => (i ? 'L' : 'M') + p[0].toFixed(1) + ' ' + p[1].toFixed(1)).join('');
+        if (s.area) svg.append(svgEl('path', { d: `${line}L${pts.at(-1)[0].toFixed(1)} ${y(0)}L${pts[0][0].toFixed(1)} ${y(0)}Z`, fill: s.color, opacity: 0.18 }));
+        svg.append(svgEl('path', { d: pts.length > 1 ? line : `M${pts[0][0] - 1} ${pts[0][1]}h2`, fill: 'none', stroke: s.color, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }));
+      }
+    }
+    const cross = svgEl('line', { y1: T, y2: H - B, stroke: '#f1edf6', 'stroke-width': 1, opacity: 0.5, visibility: 'hidden' });
+    const dots = d.series.map((s) => svgEl('circle', { r: 4, fill: s.color, stroke: '#140f1b', 'stroke-width': 2, visibility: 'hidden' }));
+    svg.append(cross, ...dots);
+    const tip = document.createElement('div'); tip.className = 'tip hide'; card.append(tip);
+    const c = { d, svg, x, y, cross, dots, tip, card };
+    charts.push(c);
+    const pick = (ev) => {
+      const rect = svg.getBoundingClientRect();
+      const px = ((ev.clientX - rect.left) / rect.width) * W;
+      let best = null, bd = Infinity;
+      rows.forEach((r, i) => { const dd = Math.abs(x(r[0]) - px); if (dd < bd) { bd = dd; best = i; } });
+      showHover(best, c);
+    };
+    svg.addEventListener('pointermove', pick);
+    svg.addEventListener('pointerdown', pick);
+    svg.addEventListener('pointerleave', () => showHover(null));
+  }
+  if (hoverI != null) showHover(null);
+}
+
+function showHover(i, owner) {
+  hoverI = i;
+  const col = Object.fromEntries(M.columns.map((c, k) => [c, k]));
+  for (const c of charts) {
+    const r = i == null ? null : M.rows[i];
+    const vis = r ? 'visible' : 'hidden';
+    c.cross.setAttribute('visibility', vis);
+    if (r) { const cx = c.x(r[0]); c.cross.setAttribute('x1', cx); c.cross.setAttribute('x2', cx); }
+    c.d.series.forEach((s, k) => {
+      const v = r?.[col[s.col]];
+      c.dots[k].setAttribute('visibility', r && v != null ? 'visible' : 'hidden');
+      if (r && v != null) { c.dots[k].setAttribute('cx', c.x(r[0])); c.dots[k].setAttribute('cy', c.y(v)); }
+    });
+    c.tip.classList.toggle('hide', !r || c !== owner);
+    if (!r || c !== owner) continue;
+    const when = new Date(r[0]).toLocaleString([], { weekday: hours > 24 ? 'short' : undefined, hour: '2-digit', minute: '2-digit' });
+    c.tip.replaceChildren();
+    const head = document.createElement('div'); head.className = 'sub'; head.textContent = when + (r[col.start] ? ' · server started' : ''); c.tip.append(head);
+    for (const s of c.d.series) {
+      const row = document.createElement('div');
+      row.innerHTML = `<i style="background:${s.color}"></i>`;
+      const b = document.createElement('b'); b.textContent = c.d.fmt(r[col[s.col]]);
+      const lab = document.createElement('span'); lab.className = 'sub'; lab.textContent = ' ' + s.label;
+      row.append(b, lab); c.tip.append(row);
+    }
+    const act = document.createElement('div'); act.className = 'sub';
+    act.textContent = `${r[col.playing]} playing · ${r[col.conversions]} conversion${r[col.conversions] === 1 ? '' : 's'} · ${r[col.usenet]} Usenet`;
+    c.tip.append(act);
+    const cw = c.card.clientWidth, px = (c.x(r[0]) / (c.svg.viewBox.baseVal.width || cw)) * c.svg.clientWidth + 12;
+    c.tip.style.top = '34px';
+    c.tip.style.left = Math.max(4, Math.min(cw - c.tip.offsetWidth - 4, px > cw / 2 ? px - c.tip.offsetWidth - 24 : px)) + 'px';
+  }
+}
+
+async function loadMetrics() {
+  M = await api('metrics?hours=' + hours);
+  for (const b of $('rng').children) b.classList.toggle('on', Number(b.dataset.h) === hours);
+  renderCharts();
+}
+$('rng').onclick = (e) => {
+  const h = Number(e.target.dataset?.h);
+  if (!h) return;
+  hours = h; localStorage.setItem('wtflicks.chartHours', h);
+  loadMetrics().catch(() => {});
+};
+setInterval(() => {
+  if (!document.hidden && !$('app').classList.contains('hide') && hoverI == null) loadMetrics().catch(() => {});
+}, 60_000);
+let resizeT;
+window.addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(renderCharts, 150); });
 
 async function loadLogs() { $('logs').textContent = (await api('logs')).lines.join('\n'); $('logs').scrollTop = 1e9; }
 $('logsBox').ontoggle = () => { if ($('logsBox').open) loadLogs(); };

@@ -1,7 +1,7 @@
 # Builds the server for every platform and the signed Fire TV app, tests them, and publishes a
 # GitHub release. Runs when you push a version tag:
 #
-#   git tag v0.8.14 && git push origin v0.8.14
+#   git tag v0.8.15 && git push origin v0.8.15
 #
 # Can also be run by hand (Actions tab → Release → Run workflow) to build and test without publishing.
 #
