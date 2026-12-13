@@ -343,6 +343,14 @@ route('POST', '/api/stream/auto', async ({ q, body }) => {
   return { ...streams.publicItem(item), tried };
 });
 
+// The player is near the end of an episode: look up the next one's releases now, so "Next
+// episode" starts quickly. Answers at once; the lookup carries on in the background.
+route('POST', '/api/stream/warm', async ({ q, body }) => {
+  const t = titleFrom(body);
+  streams.warm(t, parseCaps(q)).catch((e) => console.warn(`[stream] warm ${streams.titleKey(t)}: ${e.message}`));
+  return { ok: true };
+});
+
 // Stream one specific release.
 route('POST', '/api/stream', async ({ body }) => streams.publicItem(await streams.prepare(String(body.releaseId), titleFrom(body))));
 

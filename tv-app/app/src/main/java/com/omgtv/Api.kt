@@ -44,7 +44,14 @@ data class StreamRequest(
     val type: String, val tmdbId: Int, val season: Int? = null, val episode: Int? = null,
     val releaseId: String? = null, val label: String = "", val fromStart: Boolean = false,
 )
-data class StreamItem(val id: String, val name: String, val release: String, val position: Double)
+/** The episode after the one playing (offered at its end, never started by itself). */
+data class NextEpisode(val tmdbId: Int, val season: Int, val episode: Int, val name: String, val still: String?) {
+    val label get() = "S%02dE%02d".format(season, episode) + if (name.isNotBlank()) " · $name" else ""
+}
+data class StreamItem(
+    val id: String, val name: String, val release: String, val position: Double,
+    val watched: Boolean = false, val show: String = "", val next: NextEpisode? = null,
+)
 
 data class Release(
     val id: String, val name: String, val title: String, val size: Long, val grabs: Int?, val pubDate: String?,
@@ -258,7 +265,19 @@ object Api {
     suspend fun openStream(r: StreamRequest): StreamItem {
         val j = if (r.releaseId != null) request("POST", "/api/stream", streamBody(r), timeoutMs = 120_000)
                 else request("POST", "/api/stream/auto?${DeviceCaps.query()}", streamBody(r), timeoutMs = 180_000)
-        return StreamItem(j.getString("id"), j.optString("name"), j.optString("release"), j.optDouble("position", 0.0))
+        val next = j.optJSONObject("next")?.let {
+            NextEpisode(it.getInt("tmdbId"), it.getInt("season"), it.getInt("episode"), it.optString("name"), it.optStr("still")?.let(::abs))
+        }
+        return StreamItem(
+            j.getString("id"), j.optString("name"), j.optString("release"), j.optDouble("position", 0.0),
+            j.optBoolean("watched"), j.optJSONObject("meta")?.optString("title").orEmpty(), next,
+        )
+    }
+
+    /** Near the end of an episode: let the server look up the next one's releases ahead of time. */
+    suspend fun warm(n: NextEpisode) {
+        request("POST", "/api/stream/warm?${DeviceCaps.query()}",
+            JSONObject().put("type", "tv").put("tmdbId", n.tmdbId).put("season", n.season).put("episode", n.episode))
     }
 
     suspend fun status() = request("GET", "/api/status")

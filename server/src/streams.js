@@ -103,6 +103,7 @@ export async function prepare(releaseId, title) {
     title,
     meta,
     episodeMeta: ep,
+    next: title.type === 'tv' ? await nextEpisode(title).catch(() => null) : null,
     position: p?.position || 0,
     duration: p?.duration || null,
     watched: !!p?.watched,
@@ -113,12 +114,55 @@ export async function prepare(releaseId, title) {
   return item;
 }
 
+/**
+ * The episode after this one that has aired: the next in the season, else the first of the next
+ * season. Null after the last aired episode. For the players' "Next episode" offer.
+ */
+export async function nextEpisode(t) {
+  if (t.type !== 'tv') return null;
+  const today = new Date().toISOString().slice(0, 10);
+  const aired = (e) => e.airDate && e.airDate <= today;
+  const shape = (e) => ({ type: 'tv', tmdbId: t.tmdbId, season: e.season, episode: e.episode, name: e.name || '', still: e.still || null });
+  const same = (await tmdb.season(t.tmdbId, t.season)).filter((e) => e.episode > t.episode).sort((a, b) => a.episode - b.episode)[0];
+  if (same) return aired(same) ? shape(same) : null;
+  const d = await tmdb.details('tv', t.tmdbId);
+  const ns = (d.seasons || []).map((x) => x.number).filter((n) => n > t.season).sort((a, b) => a - b)[0];
+  if (ns == null) return null;
+  const first = (await tmdb.season(t.tmdbId, ns)).sort((a, b) => a.episode - b.episode)[0];
+  return first && aired(first) ? shape(first) : null;
+}
+
+// Release lists looked up ahead of time ("warm"), so pressing "Next episode" doesn't wait for the
+// indexer. Only the search and the NZB download: nothing touches Usenet until it's actually played.
+const WARM_MS = 30 * 60_000;
+const warmed = new Map(); // `${titleKey}|${caps}` -> { at, list: Promise }
+
+function releaseList(title, caps, d) {
+  const key = `${titleKey(title)}|${JSON.stringify(caps || {})}`;
+  const now = Date.now();
+  for (const [k, w] of warmed) if (now - w.at > WARM_MS) warmed.delete(k);
+  const hit = warmed.get(key);
+  // (Unless the indexer cache has dropped its releases since.)
+  if (hit) return hit.list.then((l) => (!l[0] || nzb.getRelease(l[0].id) ? l : (warmed.delete(key), releaseList(title, caps, d))));
+  const list = title.type === 'tv' ? releases.forEpisode(d, title.season, title.episode, caps) : releases.forMovie(d, caps);
+  warmed.set(key, { at: now, list });
+  list.catch(() => warmed.delete(key));
+  return list;
+}
+
+/** Look up a title's releases and fetch the best one's NZB now, for a quick start later. */
+export async function warm(title, caps) {
+  const d = await tmdb.details(title.type, title.tmdbId);
+  const list = await releaseList(title, caps, d);
+  const rel = list[0] && nzb.getRelease(list[0].id);
+  if (rel) await fetchNzb(rel).catch(() => {});
+  console.log(`[stream] warmed ${titleKey(title)}: ${list.length} releases`);
+}
+
 /** Find releases for a title and open the best one that can actually be streamed. */
 export async function auto(title, caps, { maxTries = 6 } = {}) {
   const d = await tmdb.details(title.type, title.tmdbId);
-  const list = title.type === 'tv'
-    ? await releases.forEpisode(d, title.season, title.episode, caps)
-    : await releases.forMovie(d, caps);
+  const list = await releaseList(title, caps, d);
   if (!list.length) throw Object.assign(new Error('No releases found on the indexer'), { status: 404 });
   const tried = [];
   for (const r of list.slice(0, maxTries)) {

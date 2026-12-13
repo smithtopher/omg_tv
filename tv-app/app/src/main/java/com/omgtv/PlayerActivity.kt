@@ -11,7 +11,42 @@ import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
 import android.widget.Toast
+import android.content.Intent
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.tv.material3.Button
+import androidx.tv.material3.MaterialTheme
+import androidx.tv.material3.OutlinedButton
+import androidx.tv.material3.Text
+import androidx.tv.material3.darkColorScheme
+import coil.compose.AsyncImage
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -45,6 +80,8 @@ import java.util.UUID
  * track, so choosing another (or one the TV can't decode) restarts the conversion where we are.
  */
 // ISO 639-2 bibliographic codes (as in many files) to the ones Locale knows.
+private const val NEXT_WINDOW_S = 45.0
+
 private val B2T = mapOf(
     "fre" to "fra", "ger" to "deu", "dut" to "nld", "chi" to "zho", "cze" to "ces", "gre" to "ell", "rum" to "ron", "baq" to "eus",
     "may" to "msa", "per" to "fas", "arm" to "hye", "geo" to "kat", "ice" to "isl", "mac" to "mkd", "alb" to "sqi", "slo" to "slk", "wel" to "cym",
@@ -68,6 +105,12 @@ class PlayerActivity : ComponentActivity() {
     private var progressJob: Job? = null
     private var osdJob: Job? = null
     private var maintenanceJob: Job? = null
+    // Next episode: a hint in the last NEXT_WINDOW_S seconds (OK plays it), a card when it ends.
+    private var next by mutableStateOf<NextEpisode?>(null)
+    private var show = ""
+    private var warmed = false
+    private var nextChip by mutableStateOf(false)
+    private var endCard by mutableStateOf(false)
     private val clientId by lazy {
         getSharedPreferences("omgtv", MODE_PRIVATE).let { p ->
             p.getString("clientId", null) ?: UUID.randomUUID().toString().also { p.edit().putString("clientId", it).apply() }
@@ -95,7 +138,7 @@ class PlayerActivity : ComponentActivity() {
             }
             override fun onPlaybackStateChanged(state: Int) {
                 if (state == Player.STATE_READY) status.visibility = View.GONE
-                if (state == Player.STATE_ENDED) { reportProgress(); finish() }
+                if (state == Player.STATE_ENDED) { reportProgress(); if (next != null) showEndCard() else finish() }
             }
         })
 
@@ -125,7 +168,9 @@ class PlayerActivity : ComponentActivity() {
             addView(view)
             addView(status, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
             addView(osd, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply { setMargins(0, 48, 48, 0) })
+            addView(ComposeView(this@PlayerActivity).apply { setContent { NextOverlay() } })
         })
+        lifecycleScope.launch { while (true) { delay(1000); updateNextOffer() } }
 
         val name = intent.getStringExtra("name") ?: ""
         val libraryId = intent.getStringExtra("id")
@@ -156,8 +201,11 @@ class PlayerActivity : ComponentActivity() {
             try {
                 val item = Api.openStream(req)
                 mediaId = item.id
+                next = item.next
+                show = item.show
                 status.text = "${item.name}\n\nStarting…\n${item.release}"
-                start(if (intent.getBooleanExtra("fromStart", false)) 0.0 else resumeFrom(item.position))
+                // (A watched episode starts from the top.)
+                start(if (intent.getBooleanExtra("fromStart", false) || item.watched) 0.0 else resumeFrom(item.position))
             } catch (e: MaintenanceException) {
                 waitOutMaintenance(e.note) { openStream(name) }
             } catch (e: Exception) {
@@ -298,9 +346,11 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (endCard) return super.dispatchKeyEvent(event) // its buttons have the focus; Back closes the player
         if (event.action == KeyEvent.ACTION_DOWN) {
             val controlsHidden = !view.isControllerFullyVisible
             when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> if (nextChip && controlsHidden) { playNext(); return true }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> if (controlsHidden) { seekBy(if (event.repeatCount > 2) 60.0 else 10.0); return true }
                 KeyEvent.KEYCODE_DPAD_LEFT -> if (controlsHidden) { seekBy(-10.0); return true }
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { seekBy(30.0); return true }
@@ -310,6 +360,70 @@ class PlayerActivity : ComponentActivity() {
             }
         }
         return view.dispatchKeyEvent(event) || super.dispatchKeyEvent(event)
+    }
+
+    // ---- next episode ----
+
+    private fun updateNextOffer() {
+        val n = next
+        val d = totalDuration()
+        val near = n != null && info != null && d > 0 && pendingTarget == null && !endCard && d - currentAbs() <= NEXT_WINDOW_S
+        if (near && !warmed) { warmed = true; lifecycleScope.launch { runCatching { Api.warm(n!!) } } }
+        nextChip = near
+    }
+
+    private fun showEndCard() {
+        nextChip = false
+        view.hideController()
+        view.useController = false
+        endCard = true
+    }
+
+    /** Open the next episode in a fresh player (resumes it if it was half watched). */
+    private fun playNext() {
+        val n = next ?: return
+        reportProgress()
+        startActivity(
+            Intent(this, PlayerActivity::class.java)
+                .putExtra("tmdbId", n.tmdbId).putExtra("type", "tv").putExtra("season", n.season).putExtra("episode", n.episode)
+                .putExtra("name", (if (show.isNotBlank()) "$show · " else "") + n.label),
+        )
+        finish()
+    }
+
+    @androidx.compose.runtime.Composable
+    private fun NextOverlay() {
+        val n = next ?: return
+        MaterialTheme(colorScheme = darkColorScheme(primary = Accent)) {
+            if (nextChip) Box(Modifier.fillMaxSize().padding(end = 48.dp, bottom = 120.dp), contentAlignment = Alignment.BottomEnd) {
+                Row(
+                    Modifier.clip(RoundedCornerShape(10.dp)).background(androidx.compose.ui.graphics.Color(0xD0000000)).padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    n.still?.let { AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.width(160.dp).aspectRatio(16f / 9).clip(RoundedCornerShape(6.dp))) }
+                    Column(Modifier.width(300.dp)) {
+                        Text("Next episode", color = Accent, fontSize = 13.sp)
+                        Text(n.label, color = androidx.compose.ui.graphics.Color.White, fontSize = 17.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                        Text("Press OK to play it", color = androidx.compose.ui.graphics.Color(0xFFBBBBBB), fontSize = 13.sp)
+                    }
+                }
+            }
+            if (endCard) Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color(0xF0000000)), contentAlignment = Alignment.Center) {
+                val focus = remember { FocusRequester() }
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(560.dp)) {
+                    n.still?.let { AsyncImage(model = it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.size(560.dp, 315.dp).clip(RoundedCornerShape(12.dp))) }
+                    Spacer(Modifier.height(18.dp))
+                    Text("UP NEXT", color = Accent, fontSize = 14.sp)
+                    Text((if (show.isNotBlank()) "$show · " else "") + n.label, color = androidx.compose.ui.graphics.Color.White, fontSize = 24.sp, fontWeight = FontWeight.SemiBold, maxLines = 2)
+                    Spacer(Modifier.height(22.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        Button(onClick = ::playNext, modifier = Modifier.focusRequester(focus)) { Text("▶  Play next episode") }
+                        OutlinedButton(onClick = ::finish) { Text("Back") }
+                    }
+                }
+                LaunchedEffect(Unit) { delay(100); runCatching { focus.requestFocus() } }
+            }
+        }
     }
 
     // ---- audio tracks ----

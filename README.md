@@ -106,6 +106,11 @@ player with seeking (←/→ 10 s, Space, F for full screen) and subtitles (**CC
 release's own text subtitles, off until you choose a track, then remembered in that browser with
 the size you pick. Picture-based subtitles (PGS, VobSub) can't be shown in a browser.
 
+**Next episode** (both apps): in the last 45 seconds of an episode a "Next episode" card appears
+(click it in the browser, press OK on the TV), and when the episode ends the player offers the next
+one instead of closing. It never starts by itself. Meanwhile the server looks up the next episode's
+releases, so it starts quickly. After a season's last episode it offers the next season's first, if aired.
+
 **Audio tracks** (both apps): when a release has several, the server picks one in your language
 (the browser's or TV's, or the last one you chose), else a track titled "Original", else the
 release's default. Change it under **Audio · CC** in the browser, or with the menu button (≡) on
