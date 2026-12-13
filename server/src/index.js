@@ -306,6 +306,8 @@ route('GET', '/api/catalog/home', async () => {
 
 route('GET', '/api/catalog/list/(movie|tv)/(\\w+)', async ({ m, q }) => ({ items: await tmdb.list(m[1], m[2], Number(q.get('page') || 1)) }));
 
+route('GET', '/api/catalog/genres/(movie|tv)', async ({ m }) => ({ genres: await tmdb.genres(m[1]) }));
+
 route('GET', '/api/catalog/search', async ({ q }) => ({ items: await tmdb.searchCatalog(q.get('q') || '') }));
 
 route('GET', '/api/catalog/movie/(\\d+)', async ({ m, req }) => {

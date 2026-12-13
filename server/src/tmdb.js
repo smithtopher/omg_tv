@@ -145,8 +145,26 @@ function need() {
   if (!config.tmdbKey) throw Object.assign(new Error('No TMDB key is set up yet. Add one on the server\'s setup page.'), { status: 503 });
 }
 
+/** TMDB's genres for films or TV ({id, name}); they hardly ever change. */
+export async function genres(type) {
+  need();
+  return fresh(`genres:${type}`, 24 * 3600_000, async () => {
+    const r = await get(`/genre/${type}/list`);
+    return (r?.genres || []).map((g) => ({ id: g.id, name: g.name }));
+  });
+}
+
+/** `which` is a named list (trending, popular, ...) or `g<genre id>`: that genre, most popular first. */
 export async function list(type, which, page = 1) {
   need();
+  const g = /^g(\d+)$/.exec(which);
+  if (g) {
+    return fresh(`${type}:${which}:${page}`, 3600_000, async () => {
+      // A minimum vote count keeps out the unknowns that discover otherwise ranks high.
+      const r = await get(`/discover/${type}`, { with_genres: g[1], sort_by: 'popularity.desc', 'vote_count.gte': 50, include_adult: 'false', page });
+      return (r?.results || []).filter((x) => x.poster_path).map((x) => shape(x, type));
+    });
+  }
   const p = LISTS[`${type}:${which}`];
   if (!p) throw Object.assign(new Error(`unknown list ${type}/${which}`), { status: 404 });
   return fresh(`${type}:${which}:${page}`, 3600_000, async () => {
@@ -181,6 +199,7 @@ export async function details(type, id) {
     const d = {
       ...shape(r, type),
       genres: (r.genres || []).map((g) => g.name),
+      genreIds: (r.genres || []).map((g) => g.id),
       runtime: r.runtime || r.episode_run_time?.[0] || null,
       tagline: r.tagline || '',
       imdbId: r.external_ids?.imdb_id || r.imdb_id || null,

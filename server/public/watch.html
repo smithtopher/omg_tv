@@ -57,6 +57,9 @@
 
   .tabs { display: flex; gap: 8px; margin: 6px 0 18px; flex-wrap: wrap }
   .tabs button.on { border-color: var(--acc); color: var(--acc) }
+  .tabs.genres { gap: 6px; margin-top: -8px } .tabs.genres button { padding: 4px 11px; font-size: 13px; flex: none }
+  @media (max-width: 640px) { .tabs.genres { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-right: -16px; padding-right: 16px } }
+  .meta a.genre { color: inherit; text-decoration: underline dotted; text-underline-offset: 3px } .meta a.genre:hover { color: var(--fg) }
   .search { display: flex; gap: 10px; margin: 6px 0 20px } .search input { flex: 1; max-width: 560px; font-size: 17px }
 
   .hero { position: relative; margin: -18px -28px 0; min-height: 420px; padding: 60px 28px 30px; display: flex; gap: 30px; align-items: flex-end;
@@ -403,14 +406,21 @@ const LISTS = {
   movie: [['trending', 'Trending'], ['popular', 'Popular'], ['now_playing', 'In cinemas'], ['top_rated', 'Top rated']],
   tv: [['trending', 'Trending'], ['popular', 'Popular'], ['on_the_air', 'On the air'], ['top_rated', 'Top rated']],
 };
+const genresOf = {}; // type -> promise of [{id, name}]
+const listHref = (type, k) => `#/${type === 'tv' ? 'tv' : 'movies'}?l=${k}`;
 async function pageList(type, which) {
   which = which || 'trending';
-  const tabs = h('div', { class: 'tabs' }, LISTS[type].map(([k, label]) =>
-    h('button', { class: k === which ? 'on' : '', onclick: () => (location.hash = `#/${type === 'tv' ? 'tv' : 'movies'}?l=${k}`) }, label)));
-  const pages = await Promise.all([1, 2].map((p) => api('GET', `/api/catalog/list/${type}/${which}?page=${p}`).catch(() => ({ items: [] }))));
+  const chip = ([k, label]) => h('button', { class: k === which ? 'on' : '', onclick: () => (location.hash = listHref(type, k)) }, label);
+  genresOf[type] ||= api('GET', `/api/catalog/genres/${type}`).then((r) => r.genres).catch(() => { delete genresOf[type]; return []; });
+  const [genres, ...pages] = await Promise.all([genresOf[type], ...[1, 2].map((p) => api('GET', `/api/catalog/list/${type}/${which}?page=${p}`).catch(() => ({ items: [] })))]);
   const seen = new Set();
   const items = pages.flatMap((p) => p.items).filter((m) => !seen.has(m.tmdbId) && seen.add(m.tmdbId));
-  view.replaceChildren(tabs, h('div', { class: 'grid' }, items.map((m) => card(m))));
+  view.replaceChildren(...[
+    h('div', { class: 'tabs' }, LISTS[type].map(chip)),
+    genres.length ? h('div', { class: 'tabs genres', role: 'group', 'aria-label': 'Genres' }, genres.map((g) => chip([`g${g.id}`, g.name]))) : null,
+    items.length ? h('div', { class: 'grid' }, items.map((m) => card(m))) : h('p', { style: 'color:var(--mute)' }, 'Nothing to show here right now.')].filter(Boolean));
+  const on = view.querySelector('.tabs.genres .on'); // phones: the genre row scrolls sideways
+  if (on) on.parentNode.scrollLeft = on.offsetLeft - on.parentNode.offsetLeft - 16;
 }
 
 async function pageSearch(q) {
@@ -440,12 +450,15 @@ async function pageLibrary() {
 }
 
 function hero(d, ...actions) {
-  const meta = [d.year, d.runtime ? `${d.runtime} min` : null, d.rating ? `★ ${d.rating}` : null, (d.genres || []).slice(0, 3).join(', ')].filter(Boolean).join(' · ');
+  const meta = [d.year, d.runtime ? `${d.runtime} min` : null, d.rating ? `★ ${d.rating}` : null].filter(Boolean).join(' · ');
+  // Each genre opens that genre's list on the Films or TV page.
+  const gs = (d.genres || []).slice(0, 3).map((name, i) => (d.genreIds?.[i] ? h('a', { class: 'genre', href: listHref(d.type, `g${d.genreIds[i]}`) }, name) : name));
+  const metaRow = gs.length ? [meta, meta ? ' · ' : null, ...gs.flatMap((g, i) => (i ? [', ', g] : [g]))].filter(Boolean) : meta;
   return h('section', { class: 'hero', style: d.backdrop ? `background-image:url("${d.backdrop.replace(/"/g, '')}")` : '' },
     d.poster ? h('img', { class: 'poster', src: d.poster, alt: '' }) : null,
     h('div', {},
       h('h1', {}, d.title),
-      h('div', { class: 'meta' }, meta),
+      h('div', { class: 'meta' }, metaRow),
       d.tagline ? h('p', { class: 'tag' }, d.tagline) : null,
       h('p', { class: 'ov' }, d.overview),
       h('div', { class: 'actions' }, ...actions)));

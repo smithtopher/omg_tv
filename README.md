@@ -2,7 +2,8 @@
 
 <p align="center"><img src="icon.png" alt="WTFlicks icon" width="160"></p>
 
-Browse films and TV on your Fire TV (posters, seasons, episode stills from TMDB), press Play, and
+Browse films and TV on your Fire TV (posters, seasons, episode stills from TMDB; trending, popular
+or by genre), press Play, and
 WTFlicks finds a release on your Usenet indexer and **streams it straight from your Usenet
 provider**. Nothing is downloaded first. Or send a release to SABnzbd to keep it.
 

@@ -39,6 +39,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.foundation.layout.offset
+import androidx.compose.animation.core.animateIntAsState
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
@@ -249,20 +260,68 @@ fun CatalogScreen(type: String) {
     var which by remember { mutableStateOf(nav.choice[type] ?: "trending") }
     val (items, error, loading) = rememberCached("list:$type:$which") { Api.catalogList(type, which) }
     val options = if (type == "movie") MOVIE_LISTS else TV_LISTS
+    val genres = rememberCached("genres:$type") { Api.catalogGenres(type) }.first.orEmpty()
+    // Picking swaps the chip from outlined to filled, which drops focus (it ended up on the tab bar,
+    // losing your place in the genre row): put it back on the chip just picked.
+    val picked = remember { FocusRequester() }
+    var refocus by remember { mutableStateOf(false) }
+    LaunchedEffect(which) { if (refocus) { delay(50); runCatching { picked.requestFocus() }; refocus = false } }
+    @Composable fun Chip(k: String, label: String, modifier: Modifier = Modifier) {
+        val pick = { if (which != k) { which = k; nav.choice[type] = k; refocus = true } }
+        if (which == k) Button(onClick = pick, modifier = modifier.focusRequester(picked)) { Text(label) }
+        else OutlinedButton(onClick = pick, modifier = modifier) { Text(label) }
+    }
     PosterGridOf(items, "grid:$type:$which", header = {
         Column {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                options.forEach { (k, label) ->
-                    val pick = { which = k; nav.choice[type] = k }
-                    if (which == k) Button(onClick = pick) { Text(label) } else OutlinedButton(onClick = pick) { Text(label) }
-                }
+                options.forEach { (k, label) -> Chip(k, label) }
             }
+            if (genres.isNotEmpty()) SlidingRow(genres, selected = genres.indexOfFirst { "g${it.first}" == which }) { (id, name), m -> Chip("g$id", name, m) }
             when {
                 items == null && loading -> Text("Loading…", color = Muted, modifier = Modifier.padding(top = 16.dp))
                 items == null && error != null -> Text("Can't load: $error", modifier = Modifier.padding(top = 16.dp))
+                items != null && items.isEmpty() -> Text("Nothing to show here right now.", color = Muted, modifier = Modifier.padding(top = 16.dp))
             }
         }
     })
+}
+
+/**
+ * A row wider than the screen that slides sideways to keep the focused item in view. Not a LazyRow or
+ * horizontalScroll: those are focus groups, which focus search treats as one target as wide as the
+ * row, so Up from a poster on the left (or Down from the buttons above) skipped the row entirely.
+ */
+@Composable
+private fun <T> SlidingRow(items: List<T>, selected: Int, item: @Composable (T, Modifier) -> Unit) {
+    val density = LocalDensity.current
+    val margin = with(density) { 48.dp.roundToPx() }
+    var viewport by remember { mutableIntStateOf(0) }
+    val spans = remember(items) { arrayOfNulls<IntRange>(items.size) }
+    var shift by remember(items) { mutableIntStateOf(0) }
+    val shown by animateIntAsState(shift, label = "slide")
+    fun reveal(i: Int) {
+        val r = spans.getOrNull(i) ?: return
+        if (viewport == 0) return
+        val total = spans.filterNotNull().maxOfOrNull { it.last } ?: 0
+        val max = (total - viewport).coerceAtLeast(0)
+        shift = when {
+            r.first - shift < margin -> r.first - margin
+            r.last - shift > viewport - margin -> r.last - viewport + margin
+            else -> shift
+        }.coerceIn(0, max)
+    }
+    Box(Modifier.fillMaxWidth().padding(top = 6.dp).clipToBounds().onSizeChanged { viewport = it.width }) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            modifier = Modifier.wrapContentWidth(Alignment.Start, unbounded = true).offset { IntOffset(-shown, 0) }.padding(vertical = 6.dp),
+        ) {
+            items.forEachIndexed { i, t ->
+                item(t, Modifier
+                    .onPlaced { spans[i] = it.positionInParent().x.toInt().let { x -> x..x + it.size.width }; if (i == selected) reveal(i) }
+                    .onFocusChanged { if (it.isFocused) reveal(i) })
+            }
+        }
+    }
 }
 
 @Composable

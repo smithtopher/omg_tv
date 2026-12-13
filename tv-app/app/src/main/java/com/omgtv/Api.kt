@@ -258,6 +258,11 @@ object Api {
         request("GET", "/api/catalog/list/$type/$which").getJSONArray("items").objects().mapNotNull { meta(it) }
     }
 
+    /** TMDB's genres for "movie" or "tv"; list them with catalogList(type, "g<id>"). */
+    suspend fun catalogGenres(type: String): List<Pair<Int, String>> = memoized("genres:$type") {
+        request("GET", "/api/catalog/genres/$type").getJSONArray("genres").objects().map { it.getInt("id") to it.getString("name") }
+    }
+
     suspend fun catalogSearch(q: String): List<Meta> = memoized("search:${q.lowercase()}") {
         request("GET", "/api/catalog/search?q=${enc(q)}").getJSONArray("items").objects().mapNotNull { meta(it) }
     }
