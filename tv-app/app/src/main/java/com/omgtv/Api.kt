@@ -25,6 +25,21 @@ data class Meta(
 
 data class EpisodeMeta(val name: String, val overview: String, val still: String?)
 
+/** A card of the home screen's "Continue watching" / "Watched" rows (this person's own). */
+data class RecentCard(
+    val key: String, val type: String, val action: String, // action: resume | next | watched
+    val tmdbId: Int, val title: String, val year: Int?, val poster: String?, val backdrop: String?,
+    val season: Int?, val episode: Int?, val episodeName: String, val still: String?,
+    val position: Double, val duration: Double?,
+    val libraryId: String?, val name: String,
+) {
+    val ep get() = if (season != null && episode != null) "S%02dE%02d".format(season, episode) + if (episodeName.isNotBlank()) " · $episodeName" else "" else ""
+    val label get() = when { type == "library" -> name; ep.isNotEmpty() -> "$title · $ep"; else -> title + (year?.let { " ($it)" } ?: "") }
+    val progress get() = duration?.takeIf { it > 0 && position > 30 }?.let { (position / it).toFloat().coerceIn(0f, 1f) }
+    fun meta() = Meta(tmdbId, type, title, year, "", null, poster, backdrop)
+}
+data class Recent(val continueWatching: List<RecentCard>, val watched: List<RecentCard>)
+
 data class WatchProgress(val position: Double, val duration: Double?, val watched: Boolean) {
     val fraction: Float? get() = duration?.takeIf { it > 0 }?.let { (position / it).toFloat() }
 }
@@ -216,6 +231,22 @@ object Api {
     private fun progress(o: JSONObject?): WatchProgress? = o?.let {
         WatchProgress(it.optDouble("position", 0.0), if (it.isNull("duration")) null else it.optDouble("duration"), it.optBoolean("watched"))
     }
+
+    suspend fun recent(): Recent {
+        val j = request("GET", "/api/recent")
+        fun cards(k: String) = j.getJSONArray(k).objects().map {
+            RecentCard(
+                it.getString("key"), it.optString("type"), it.optString("action"),
+                it.optInt("tmdbId"), it.optString("title"), it.optIntOrNull("year"), it.optStr("poster")?.let(::abs), it.optStr("backdrop")?.let(::abs),
+                it.optIntOrNull("season"), it.optIntOrNull("episode"), it.optString("episodeName"), it.optStr("still")?.let(::abs),
+                it.optDouble("position", 0.0), if (it.isNull("duration") || !it.has("duration")) null else it.optDouble("duration"),
+                it.optStr("libraryId"), it.optString("name"),
+            )
+        }
+        return Recent(cards("continue"), cards("watched")).also { memo["recent"] = System.currentTimeMillis() to it }
+    }
+
+    suspend fun hideRecent(key: String) { request("POST", "/api/recent/hide", JSONObject().put("key", key)) }
 
     suspend fun home(): List<CatalogRow> = memoized("home") {
         request("GET", "/api/catalog/home").getJSONArray("rows").objects().map { r ->

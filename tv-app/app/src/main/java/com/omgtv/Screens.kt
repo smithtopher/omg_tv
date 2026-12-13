@@ -112,12 +112,13 @@ private fun ProgressBar(progress: Float?, modifier: Modifier) {
 @Composable
 fun PosterTile(
     title: String, subtitle: String, poster: String?, backdrop: String?,
-    progress: Float? = null, watched: Boolean = false, focusRequester: FocusRequester? = null, onClick: () -> Unit,
+    progress: Float? = null, watched: Boolean = false, focusRequester: FocusRequester? = null, onLongClick: (() -> Unit)? = null, onClick: () -> Unit,
 ) {
     val bg = LocalBackdrop.current
     Column(Modifier.width(150.dp)) {
         Card(
             onClick = onClick,
+            onLongClick = onLongClick,
             modifier = Modifier.width(150.dp).height(225.dp)
                 .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
                 .onFocusChanged { if (it.isFocused && backdrop != null) bg.value = backdrop },

@@ -13,6 +13,8 @@ import * as hls from './transcode.js';
 import * as tmdb from './tmdb.js';
 import { IMG } from './tmdb.js';
 import * as streams from './streams.js';
+import * as progress from './progress.js';
+import * as recent from './recent.js';
 import * as releases from './releases.js';
 import { clientIp } from './net.js';
 import * as activity from './activity.js';
@@ -210,7 +212,7 @@ route('DELETE', '/api/downloads/(\\w+)', async ({ m, q }) => sab.remove(m[1], { 
 route('POST', '/api/downloads/pause', async () => sab.pauseResume(true));
 route('POST', '/api/downloads/resume', async () => sab.pauseResume(false));
 
-route('GET', '/api/library', async () => ({ items: await library.scan() }));
+route('GET', '/api/library', async ({ req }) => ({ items: (await library.scan()).map((it) => streams.withPosition(it, progress.ownerOf(req))) }));
 
 function mediaOr404(id) {
   const item = streams.get(id) || library.get(id);
@@ -275,15 +277,18 @@ route('POST', '/api/media/(\\w+)/progress', async ({ m, body, req }) => {
   activity.progress(req, m[1], position, duration);
   const watched = duration > 0 && position / duration > 0.92;
   // Streams save under their title, not the release, so any release resumes where you left off.
-  const key = streams.get(m[1])?.progressId || m[1];
-  library.progress.set(key, { position: watched ? 0 : position, duration, watched, at: Date.now() });
+  // Each person has their own (see progress.js), with what the title is for the home screen rows.
+  const s = streams.get(m[1]);
+  if (!s && !library.get(m[1])) return { ok: false, watched, maintenance: !!maintenance.state() };
+  const title = s ? s.title : { type: 'library' };
+  progress.set(progress.ownerOf(req), s?.progressId || m[1], { position: watched ? 0 : position, duration, watched, at: Date.now(), title });
   // Players save progress every ~10 s, so this doubles as their maintenance check.
   return { ok: true, watched, maintenance: !!maintenance.state() };
 });
 
 // ---- catalog (TMDB) + streaming from Usenet --------------------------------
 
-const withProgress = (type, tmdbId, extra = {}) => ({ ...extra, progress: streams.progressFor({ type, tmdbId, ...extra }) });
+const withProgress = (req, type, tmdbId, extra = {}) => ({ ...extra, progress: streams.progressFor({ type, tmdbId, ...extra }, progress.ownerOf(req)) });
 
 route('GET', '/api/catalog/home', async () => {
   const rows = [
@@ -303,17 +308,17 @@ route('GET', '/api/catalog/list/(movie|tv)/(\\w+)', async ({ m, q }) => ({ items
 
 route('GET', '/api/catalog/search', async ({ q }) => ({ items: await tmdb.searchCatalog(q.get('q') || '') }));
 
-route('GET', '/api/catalog/movie/(\\d+)', async ({ m }) => {
+route('GET', '/api/catalog/movie/(\\d+)', async ({ m, req }) => {
   const d = await tmdb.details('movie', Number(m[1]));
-  return { ...d, ...withProgress('movie', d.tmdbId) };
+  return { ...d, ...withProgress(req, 'movie', d.tmdbId) };
 });
 
 route('GET', '/api/catalog/tv/(\\d+)', async ({ m }) => tmdb.details('tv', Number(m[1])));
 
-route('GET', '/api/catalog/tv/(\\d+)/season/(\\d+)', async ({ m }) => {
+route('GET', '/api/catalog/tv/(\\d+)/season/(\\d+)', async ({ m, req }) => {
   const tmdbId = Number(m[1]);
   const eps = await tmdb.season(tmdbId, Number(m[2]));
-  return { episodes: eps.map((e) => ({ ...e, ...withProgress('tv', tmdbId, { season: e.season, episode: e.episode }) })) };
+  return { episodes: eps.map((e) => ({ ...e, ...withProgress(req, 'tv', tmdbId, { season: e.season, episode: e.episode }) })) };
 });
 
 // Release choices for a title (for the "pick a release" list on the TV).
@@ -338,9 +343,9 @@ function titleFrom(body) {
 }
 
 // Press play: pick the best release that can be streamed, open it, return a media item to play.
-route('POST', '/api/stream/auto', async ({ q, body }) => {
+route('POST', '/api/stream/auto', async ({ q, body, req }) => {
   const { item, tried } = await streams.auto(titleFrom(body), parseCaps(q));
-  return { ...streams.publicItem(item), tried };
+  return { ...streams.withPosition(streams.publicItem(item), progress.ownerOf(req)), tried };
 });
 
 // The player is near the end of an episode: look up the next one's releases now, so "Next
@@ -352,7 +357,12 @@ route('POST', '/api/stream/warm', async ({ q, body }) => {
 });
 
 // Stream one specific release.
-route('POST', '/api/stream', async ({ body }) => streams.publicItem(await streams.prepare(String(body.releaseId), titleFrom(body))));
+route('POST', '/api/stream', async ({ body, req }) =>
+  streams.withPosition(streams.publicItem(await streams.prepare(String(body.releaseId), titleFrom(body))), progress.ownerOf(req)));
+
+// The home screen's "Continue watching" and "Watched" rows, for whoever is asking.
+route('GET', '/api/recent', async ({ req }) => recent.rows(progress.ownerOf(req)));
+route('POST', '/api/recent/hide', async ({ body, req }) => recent.hide(progress.ownerOf(req), String(body.key || '')));
 
 // ---- server -------------------------------------------------------------
 const server = http.createServer(async (req, res) => {

@@ -42,6 +42,16 @@
   .card:hover img { transform: scale(1.04) }
   .card .t { margin-top: 7px; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
   .card .y { font-size: 12px; color: var(--mute) }
+  .card { position: relative }
+  .card .x { position: absolute; top: 6px; right: 6px; z-index: 2; width: 28px; height: 28px; min-width: 0; padding: 0; border-radius: 50%;
+             background: #000b; border: 1px solid #ffffff33; color: #fff; font-size: 14px; line-height: 1; opacity: 0; transition: opacity .15s }
+  .card:hover .x, .card .x:focus-visible { opacity: 1 }
+  @media (hover: none) { .card .x { opacity: .85 } }
+  .strip.wide { grid-auto-columns: 268px }
+  .card.wide .poster { aspect-ratio: 16/9 }
+  .card.wide .y { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+  .card.wide .play { position: absolute; inset: 0; display: grid; place-items: center; font-size: 34px; color: #fff; background: #0006; opacity: 0; transition: opacity .15s }
+  .card.wide:hover .play { opacity: 1 }
   .noimg { display: grid; place-items: center; height: 100%; padding: 10px; text-align: center; color: var(--mute); font-size: 13px }
   .bar { position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: #0008 } .bar i { display: block; height: 100%; background: var(--acc) }
 
@@ -338,9 +348,52 @@ async function load(fn) {
 }
 
 // ---- pages ----
+// "Continue watching" (resume, or a show's next episode) and "Watched", this person's own.
+function recentRows(r) {
+  if (!r) return [];
+  const hide = (c, el) => async (ev) => {
+    ev.preventDefault(); ev.stopPropagation();
+    el.remove();
+    await api('POST', '/api/recent/hide', { key: c.key }).catch(() => {});
+  };
+  const left = (c) => (c.duration && c.position > 30 ? `${Math.max(1, Math.round((c.duration - c.position) / 60))} min left` : '');
+  const cont = r.continue.map((c) => {
+    const ep = c.season != null ? sxe(c.season, c.episode) + (c.episodeName ? ` · ${c.episodeName}` : '') : '';
+    const name = c.type === 'library' ? c.name : c.title;
+    const sub = c.action === 'next' ? `Next: ${ep}` : [ep, left(c)].filter(Boolean).join(' · ');
+    const label = c.type === 'library' ? c.name : c.season != null ? `${c.title} · ${ep}` : `${c.title}${c.year ? ` (${c.year})` : ''}`;
+    const img = c.still || c.backdrop;
+    const play = (ev) => {
+      ev.preventDefault();
+      if (c.type === 'library') return playMedia({ id: c.libraryId, name: c.name, file: c.file, position: c.position, duration: c.duration, watched: false });
+      playStream({ type: c.type, tmdbId: c.tmdbId, season: c.season, episode: c.episode, label });
+    };
+    const el = h('a', { class: 'card wide', href: '#', title: label, onclick: play },
+      h('div', { class: 'poster' },
+        img ? h('img', { src: img, alt: '', loading: 'lazy' }) : h('div', { class: 'noimg' }, name),
+        h('div', { class: 'play' }, '▶'),
+        c.position > 30 && frac(c) > 0.01 ? h('div', { class: 'bar' }, h('i', { style: `width:${frac(c) * 100}%` })) : null),
+      h('div', { class: 't' }, name),
+      h('div', { class: 'y' }, sub || (c.position > 30 ? 'Resume' : 'Play')));
+    el.prepend(h('button', { class: 'x', title: 'Remove from this row', 'aria-label': 'Remove from this row', onclick: hide(c, el) }, '✕'));
+    return el;
+  });
+  const done = r.watched.map((c) => {
+    const el = c.type === 'library'
+      ? h('a', { class: 'card', href: '#/library', title: c.name }, h('div', { class: 'poster' }, h('div', { class: 'noimg' }, c.name)), h('div', { class: 't' }, c.name), h('div', { class: 'y' }, 'Library'))
+      : card(c);
+    el.prepend(h('button', { class: 'x', title: 'Remove from this row', 'aria-label': 'Remove from this row', onclick: hide(c, el) }, '✕'));
+    return el;
+  });
+  return [
+    ...(cont.length ? [h('h2', { class: 'row' }, 'Continue watching'), h('div', { class: 'strip wide' }, cont)] : []),
+    ...(done.length ? [h('h2', { class: 'row' }, 'Watched'), h('div', { class: 'strip' }, done)] : []),
+  ];
+}
+
 async function pageHome() {
-  const { rows } = await api('GET', '/api/catalog/home');
-  view.replaceChildren(...rows.flatMap((r) => [
+  const [{ rows }, recent] = await Promise.all([api('GET', '/api/catalog/home'), api('GET', '/api/recent').catch(() => null)]);
+  view.replaceChildren(...recentRows(recent), ...rows.flatMap((r) => [
     h('h2', { class: 'row' }, r.title),
     h('div', { class: 'strip' }, r.items.map((m) => card(m))),
   ]));

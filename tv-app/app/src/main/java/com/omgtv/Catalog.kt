@@ -47,6 +47,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import androidx.tv.material3.Button
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Surface
@@ -129,9 +130,36 @@ private fun CatalogPoster(m: Meta, key: String) {
 
 // ---------- Home ----------
 
+/** "Continue watching" / "Watched" (this person's own), above the catalog rows. Reloaded on return from the player. */
 @Composable
-fun HomeScreen() {
+fun HomeScreen(resumeTick: Int, onPlay: (Media) -> Unit) {
     val nav = LocalNav.current
+    val play = LocalPlay.current
+    val scope = rememberCoroutineScope()
+    var recent by remember { mutableStateOf(Api.peek<Recent>("recent")) }
+    LaunchedEffect(resumeTick) { runCatching { Api.recent() }.onSuccess { recent = it } }
+    var menu by remember { mutableStateOf<Pair<RecentCard, String>?>(null) } // long-pressed card + its focus key
+    var focusAfter by remember { mutableStateOf<String?>(null) } // where focus goes when the menu closes
+    LaunchedEffect(focusAfter) {
+        val k = focusAfter ?: return@LaunchedEffect
+        delay(120)
+        runCatching { nav.requester(k).requestFocus() }
+        focusAfter = null
+    }
+    /** The card next to [c] (else before it, else the other row's first) once it's removed. */
+    fun neighbour(c: RecentCard): String? {
+        val r = recent ?: return null
+        for ((row, list) in listOf("continue" to r.continueWatching, "watched" to r.watched)) {
+            val i = list.indexOf(c)
+            if (i < 0) continue
+            (list.getOrNull(i + 1) ?: list.getOrNull(i - 1))?.let { return "home:$row:${it.key}" }
+        }
+        return r.continueWatching.firstOrNull { it != c }?.let { "home:continue:${it.key}" } ?: r.watched.firstOrNull { it != c }?.let { "home:watched:${it.key}" }
+    }
+    fun playCard(c: RecentCard) {
+        if (c.type == "library") onPlay(Media(c.libraryId ?: return, c.name, "", 0, "movie", "", null, null, c.position, c.duration, false, null, null))
+        else play(StreamRequest(type = c.type, tmdbId = c.tmdbId, season = c.season, episode = c.episode, label = c.label))
+    }
     val (rows, error, loading) = rememberCached("home") { Api.home() }
     when {
         rows == null && loading -> Message("Loading…")
@@ -139,6 +167,36 @@ fun HomeScreen() {
         rows.isEmpty() -> Message("Nothing to show. Is TMDB_API_KEY set on the server?")
         else -> {
             LazyColumn(state = nav.list("home"), verticalArrangement = Arrangement.spacedBy(20.dp), contentPadding = PaddingValues(bottom = 48.dp)) {
+                recent?.continueWatching?.takeIf { it.isNotEmpty() }?.let { cards ->
+                    item(key = "recent:continue") {
+                        Column {
+                            RowTitle("Continue watching")
+                            LazyRow(state = nav.list("home:continue"), horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+                                items(cards, key = { it.key }) { c ->
+                                    val k = "home:continue:${c.key}"
+                                    val left = c.duration?.takeIf { c.position > 30 }?.let { "${maxOf(1, ((it - c.position) / 60).toInt())} min left" }
+                                    val sub = if (c.action == "next") "Next: ${c.ep}" else listOfNotNull(c.ep.ifEmpty { null }, left).joinToString("  ·  ").ifEmpty { "Resume" }
+                                    WideTile(if (c.type == "library") c.name else c.title, sub, c.still ?: c.backdrop, c.backdrop, c.progress, false,
+                                        focusRequester = nav.requester(k), onLongClick = { menu = c to k }) { nav.returnKey = k; playCard(c) }
+                                }
+                            }
+                        }
+                    }
+                }
+                recent?.watched?.takeIf { it.isNotEmpty() }?.let { cards ->
+                    item(key = "recent:watched") {
+                        Column {
+                            RowTitle("Watched")
+                            LazyRow(state = nav.list("home:watched"), horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+                                items(cards, key = { it.key }) { c ->
+                                    val k = "home:watched:${c.key}"
+                                    if (c.type == "library") PosterTile(c.name, "Library", null, null, watched = true, focusRequester = nav.requester(k), onLongClick = { menu = c to k }) { nav.returnKey = k; playCard(c) }
+                                    else PosterTile(c.title, c.year?.toString() ?: "", c.poster, c.backdrop, watched = true, focusRequester = nav.requester(k), onLongClick = { menu = c to k }) { nav.open(k, c.meta()) }
+                                }
+                            }
+                        }
+                    }
+                }
                 items(rows, key = { it.title }) { row ->
                     Column {
                         RowTitle(row.title)
@@ -153,6 +211,29 @@ fun HomeScreen() {
                 }
             }
             RestoreFocus()
+        }
+    }
+    menu?.let { (c, k) ->
+        Dialog(onDismissRequest = { menu = null; focusAfter = k }) {
+            val first = remember { FocusRequester() }
+            Column(
+                Modifier.background(Color(0xFF1C1C22), RoundedCornerShape(14.dp)).padding(24.dp).width(420.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(c.label, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (c.type != "library") Button(onClick = { menu = null; nav.open(k, c.meta()) }, modifier = Modifier.fillMaxWidth().focusRequester(first)) { Text("Open page") }
+                Button(
+                    onClick = {
+                        menu = null
+                        focusAfter = neighbour(c)
+                        recent = recent?.let { r -> r.copy(continueWatching = r.continueWatching - c, watched = r.watched - c) }
+                        scope.launch { runCatching { Api.hideRecent(c.key) } }
+                    },
+                    modifier = Modifier.fillMaxWidth().then(if (c.type == "library") Modifier.focusRequester(first) else Modifier),
+                ) { Text("Remove from this row") }
+                OutlinedButton(onClick = { menu = null; focusAfter = k }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
+            }
+            LaunchedEffect(Unit) { delay(80); runCatching { first.requestFocus() } }
         }
     }
 }

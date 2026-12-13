@@ -101,10 +101,17 @@ Open `http://<server address>:32500/watch` in any browser (Chrome, Edge, Firefox
 network, or click **Watch in this browser** on the setup page. Nothing to install. The first time,
 sign in with your email and code (or just open it in a browser that's signed in to the setup page).
 
-It has the same Home / Films / TV / Search as the TV app, resume points shared with the TV, and a
+It has the same Home / Films / TV / Search as the TV app, resume points shared with your TVs, and a
 player with seeking (←/→ 10 s, Space, F for full screen) and subtitles (**CC**, or C): the
 release's own text subtitles, off until you choose a track, then remembered in that browser with
 the size you pick. Picture-based subtitles (PGS, VobSub) can't be shown in a browser.
+
+**Continue watching and Watched** (both apps, top of Home): each person's own. Continue watching
+holds what you started (it resumes where you were) and, for shows, the next episode once you've
+finished one. Watched holds finished films and shows with nothing more to watch yet. Remove a title
+with ✕ in the browser or by holding OK on the TV; it comes back if you watch it again. Resume points
+and "watched" marks are per person too (per account; setup-page sign-ins count as one person).
+Resume points saved before 0.8.17 were shared by everyone: they still apply until you save your own.
 
 **Next episode** (both apps): in the last 45 seconds of an episode a "Next episode" card appears
 (click it in the browser, press OK on the TV), and when the episode ends the player offers the next

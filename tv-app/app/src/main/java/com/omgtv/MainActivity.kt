@@ -159,7 +159,7 @@ fun App(resumeTick: Int, onPlay: (Media) -> Unit) {
             if (detail != null) {
                 DetailsScreen(detail, resumeTick)
             } else when (TABS[tab]) {
-                "Home" -> HomeScreen()
+                "Home" -> HomeScreen(resumeTick, onPlay)
                 "Movies" -> CatalogScreen("movie")
                 "TV" -> CatalogScreen("tv")
                 "Search" -> CatalogSearchScreen()

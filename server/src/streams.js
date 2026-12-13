@@ -8,7 +8,7 @@ import * as ns from './nzbstream.js';
 import * as tmdb from './tmdb.js';
 import * as releases from './releases.js';
 import path from 'node:path';
-import { progress } from './library.js';
+import * as progress from './progress.js';
 import { JsonStore } from './store.js';
 
 const items = new Map(); // id -> item
@@ -50,8 +50,8 @@ function prune() {
 }
 setInterval(prune, PRUNE_EVERY_MS).unref();
 
-export function progressFor(t) {
-  const p = progress.get(idFor(t));
+export function progressFor(t, owner) {
+  const p = progress.get(owner, idFor(t));
   return p ? { position: p.position || 0, duration: p.duration || null, watched: !!p.watched } : null;
 }
 
@@ -83,7 +83,6 @@ export async function prepare(releaseId, title) {
   const name = title.type === 'tv'
     ? `${meta?.title || rel.parsed.title} · S${String(title.season).padStart(2, '0')}E${String(title.episode).padStart(2, '0')}${ep?.name ? ` · ${ep.name}` : ''}`
     : `${meta?.title || rel.parsed.title}${meta?.year ? ` (${meta.year})` : ''}`;
-  const p = progress.get(progressId);
   const item = {
     id,
     progressId,
@@ -104,10 +103,7 @@ export async function prepare(releaseId, title) {
     meta,
     episodeMeta: ep,
     next: title.type === 'tv' ? await nextEpisode(title).catch(() => null) : null,
-    position: p?.position || 0,
-    duration: p?.duration || null,
-    watched: !!p?.watched,
-    used: Date.now(),
+    used: Date.now(), // (position etc. are per person: see withPosition)
   };
   items.set(id, item);
   console.log(`[stream ${id}] ${rel.title} → ${opened.kind}${opened.encrypted ? '+aes' : ''}/${opened.container} ${(opened.size / 1e9).toFixed(2)} GB, ${opened.files} files, ready in ${Date.now() - t0} ms`);
@@ -180,6 +176,12 @@ export async function auto(title, caps, { maxTries = 6 } = {}) {
 }
 
 export const publicItem = ({ stream: _s, path: _p, missing: _m, title: _t, used: _u, ...pub }) => pub;
+
+/** A media item (stream or library file) with where this person is in it. */
+export function withPosition(item, owner) {
+  const p = progress.get(owner, item.progressId || item.id);
+  return { ...item, position: p?.position || 0, duration: p?.duration || item.duration || null, watched: !!p?.watched };
+}
 
 /** The opened release behind a download URL, opening it again if the server restarted since. */
 export async function forDownload(id) {

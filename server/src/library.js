@@ -13,7 +13,6 @@ const run = promisify(execFile);
 const VIDEO_EXT = new Set(['.mkv', '.mp4', '.m4v', '.avi', '.mov', '.ts', '.m2ts', '.webm', '.wmv', '.mpg', '.mpeg']);
 
 const probeCache = new JsonStore(path.join(config.dataDir, 'probe.json'));
-export const progress = new JsonStore(path.join(config.dataDir, 'progress.json'));
 
 const byId = new Map(); // id -> { id, path, ... }
 
@@ -69,7 +68,6 @@ export async function scan() {
     const looksObfuscated = /^[a-f0-9]{16,}\./i.test(fileBase) || !/[a-z]{3}/i.test(fileBase.replace(/\.\w+$/, ''));
     const parsed = parseRelease(looksObfuscated ? folderBase : fileBase);
     const id = idFor(file);
-    const p = progress.get(id);
     const item = {
       id,
       path: file,
@@ -79,9 +77,8 @@ export async function scan() {
       size: st.size,
       addedAt: st.mtime.toISOString(),
       kind: parsed.season != null ? 'tv' : 'movie',
-      position: p?.position || 0,
-      duration: p?.duration || probeCache.get(file)?.duration || null,
-      watched: !!p?.watched,
+      // (Where someone is in it is per person: added by the /api/library route.)
+      duration: probeCache.get(file)?.duration || null,
     };
     byId.set(id, item);
     items.push(item);
