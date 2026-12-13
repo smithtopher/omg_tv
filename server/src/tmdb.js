@@ -126,6 +126,8 @@ async function fresh(key, ttlMs, fn) {
   const hit = listCache.get(key);
   if (hit && Date.now() - hit.at < ttlMs) return hit.value;
   const value = await fn();
+  // Deep scrolling makes many pages: keep memory bounded by dropping the oldest entries.
+  if (listCache.size >= 600) for (const k of [...listCache.keys()].slice(0, 200)) listCache.delete(k);
   listCache.set(key, { at: Date.now(), value });
   return value;
 }
@@ -154,24 +156,28 @@ export async function genres(type) {
   });
 }
 
-/** `which` is a named list (trending, popular, ...) or `g<genre id>`: that genre, most popular first. */
-export async function list(type, which, page = 1) {
+export const MAX_PAGE = 50; // 1,000 titles; TMDB itself stops at 500 pages
+
+/**
+ * One page of a list: `which` is a named list (trending, popular, ...) or `g<genre id>`: that genre,
+ * most popular first. Returns { items, more } where `more` says whether a next page exists.
+ */
+export async function listPage(type, which, page = 1) {
   need();
+  page = Math.min(Math.max(1, Math.floor(page) || 1), MAX_PAGE);
   const g = /^g(\d+)$/.exec(which);
-  if (g) {
-    return fresh(`${type}:${which}:${page}`, 3600_000, async () => {
-      // A minimum vote count keeps out the unknowns that discover otherwise ranks high.
-      const r = await get(`/discover/${type}`, { with_genres: g[1], sort_by: 'popularity.desc', 'vote_count.gte': 50, include_adult: 'false', page });
-      return (r?.results || []).filter((x) => x.poster_path).map((x) => shape(x, type));
-    });
-  }
-  const p = LISTS[`${type}:${which}`];
+  const p = g ? `/discover/${type}` : LISTS[`${type}:${which}`];
   if (!p) throw Object.assign(new Error(`unknown list ${type}/${which}`), { status: 404 });
   return fresh(`${type}:${which}:${page}`, 3600_000, async () => {
-    const r = await get(p, { page });
-    return (r?.results || []).filter((x) => x.poster_path).map((x) => shape(x, type));
+    // For genres, a minimum vote count keeps out the unknowns that discover otherwise ranks high.
+    const params = g ? { with_genres: g[1], sort_by: 'popularity.desc', 'vote_count.gte': 50, include_adult: 'false', page } : { page };
+    const r = await get(p, params);
+    const items = (r?.results || []).filter((x) => x.poster_path).map((x) => shape(x, type));
+    return { items, more: page < Math.min(r?.total_pages || 0, MAX_PAGE) };
   });
 }
+
+export const list = async (type, which, page = 1) => (await listPage(type, which, page)).items;
 
 export async function searchCatalog(q) {
   need();

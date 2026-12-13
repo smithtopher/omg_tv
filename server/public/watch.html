@@ -412,13 +412,40 @@ async function pageList(type, which) {
   which = which || 'trending';
   const chip = ([k, label]) => h('button', { class: k === which ? 'on' : '', onclick: () => (location.hash = listHref(type, k)) }, label);
   genresOf[type] ||= api('GET', `/api/catalog/genres/${type}`).then((r) => r.genres).catch(() => { delete genresOf[type]; return []; });
-  const [genres, ...pages] = await Promise.all([genresOf[type], ...[1, 2].map((p) => api('GET', `/api/catalog/list/${type}/${which}?page=${p}`).catch(() => ({ items: [] })))]);
+  const getPage = (p) => api('GET', `/api/catalog/list/${type}/${which}?page=${p}`);
+  const [genres, first] = await Promise.all([genresOf[type], getPage(1).catch(() => ({ items: [], more: false }))]);
+  // Pages overlap a little (popularity shifts between requests), so skip titles already shown.
   const seen = new Set();
-  const items = pages.flatMap((p) => p.items).filter((m) => !seen.has(m.tmdbId) && seen.add(m.tmdbId));
+  const fresh = (items) => items.filter((m) => !seen.has(m.tmdbId) && seen.add(m.tmdbId));
+  const grid = h('div', { class: 'grid' }, fresh(first.items).map((m) => card(m)));
+  const foot = h('p', { class: 'more', style: 'color:var(--mute);text-align:center;padding:20px 0' });
   view.replaceChildren(...[
     h('div', { class: 'tabs' }, LISTS[type].map(chip)),
     genres.length ? h('div', { class: 'tabs genres', role: 'group', 'aria-label': 'Genres' }, genres.map((g) => chip([`g${g.id}`, g.name]))) : null,
-    items.length ? h('div', { class: 'grid' }, items.map((m) => card(m))) : h('p', { style: 'color:var(--mute)' }, 'Nothing to show here right now.')].filter(Boolean));
+    first.items.length ? grid : h('p', { style: 'color:var(--mute)' }, 'Nothing to show here right now.'),
+    first.items.length ? foot : null].filter(Boolean));
+  // Infinite scrolling: fetch the next page when the bottom comes within a screen or so.
+  let page = 1, more = first.more, busy = false;
+  const io = new IntersectionObserver(async (es) => {
+    if (!es.some((e) => e.isIntersecting) || busy) return;
+    if (!foot.isConnected) return io.disconnect(); // left this page
+    if (!more) { io.disconnect(); foot.textContent = ''; return; }
+    busy = true; foot.textContent = 'Loading…';
+    let ok = true;
+    try {
+      const r = await getPage(page + 1);
+      page++; more = r.more;
+      grid.append(...fresh(r.items).map((m) => card(m)));
+      foot.textContent = '';
+    } catch {
+      ok = false; // wait for a click rather than retrying in a loop
+      io.unobserve(foot);
+      foot.replaceChildren('Couldn\'t load more. ', h('button', { onclick: () => io.observe(foot) }, 'Try again'));
+    }
+    busy = false;
+    if (ok && more && foot.isConnected) { io.unobserve(foot); io.observe(foot); } // still in view: keep going
+  }, { rootMargin: '0px 0px 1200px 0px' });
+  if (first.items.length) io.observe(foot);
   const on = view.querySelector('.tabs.genres .on'); // phones: the genre row scrolls sideways
   if (on) on.parentNode.scrollLeft = on.offsetLeft - on.parentNode.offsetLeft - 16;
 }

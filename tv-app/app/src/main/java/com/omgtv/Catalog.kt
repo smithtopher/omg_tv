@@ -68,6 +68,9 @@ import androidx.tv.material3.OutlinedButton
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.launch
 
 /**
@@ -258,7 +261,38 @@ private val TV_LISTS = listOf("trending" to "Trending", "popular" to "Popular", 
 fun CatalogScreen(type: String) {
     val nav = LocalNav.current
     var which by remember { mutableStateOf(nav.choice[type] ?: "trending") }
-    val (items, error, loading) = rememberCached("list:$type:$which") { Api.catalogList(type, which) }
+    // Infinite scrolling: the pages loaded so far, kept in Api's cache so coming back to the tab
+    // finds the same titles (and focus can return to one far down).
+    val pagesKey = "pages:$type:$which"
+    var paged by remember(pagesKey) { mutableStateOf(Api.peek<Paged>(pagesKey)) }
+    var error by remember(pagesKey) { mutableStateOf<String?>(null) }
+    var busy by remember(pagesKey) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    fun loadNext() {
+        val cur = paged
+        if (busy || (cur != null && !cur.more)) return
+        busy = true
+        scope.launch {
+            try {
+                val (got, more) = Api.catalogPage(type, which, (cur?.page ?: 0) + 1)
+                // Pages overlap a little (popularity shifts between requests): skip titles already shown.
+                val seen = cur?.items.orEmpty().mapTo(HashSet()) { it.tmdbId }
+                val next = Paged(cur?.items.orEmpty() + got.filter { seen.add(it.tmdbId) }, (cur?.page ?: 0) + 1, more)
+                Api.keep(pagesKey, next)
+                paged = next
+                error = null
+                busy = false
+                // Nothing new on this page (all repeats): the grid didn't grow, so ask again ourselves.
+                if (next.more && next.items.size == cur?.items?.size) loadNext()
+            } catch (e: Exception) {
+                error = e.message ?: e.toString()
+                busy = false
+            }
+        }
+    }
+    LaunchedEffect(pagesKey) { if (paged == null) loadNext() }
+    val items = paged?.items
+    val loading = paged == null && busy
     val options = if (type == "movie") MOVIE_LISTS else TV_LISTS
     val genres = rememberCached("genres:$type") { Api.catalogGenres(type) }.first.orEmpty()
     // Picking swaps the chip from outlined to filled, which drops focus (it ended up on the tab bar,
@@ -271,7 +305,13 @@ fun CatalogScreen(type: String) {
         if (which == k) Button(onClick = pick, modifier = modifier.focusRequester(picked)) { Text(label) }
         else OutlinedButton(onClick = pick, modifier = modifier) { Text(label) }
     }
-    PosterGridOf(items, "grid:$type:$which", header = {
+    PosterGridOf(items, "grid:$type:$which", onNearEnd = { if (error == null) loadNext() }, footer = {
+        when {
+            paged == null -> {}
+            error != null -> OutlinedButton(onClick = { error = null; loadNext() }) { Text("Couldn't load more. Try again") }
+            busy -> Text("Loading more…", color = Muted)
+        }
+    }, header = {
         Column {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 options.forEach { (k, label) -> Chip(k, label) }
@@ -324,16 +364,29 @@ private fun <T> SlidingRow(items: List<T>, selected: Int, item: @Composable (T, 
     }
 }
 
+private class Paged(val items: List<Meta>, val page: Int, val more: Boolean)
+
 @Composable
-private fun PosterGridOf(items: List<Meta>?, key: String, header: @Composable () -> Unit) {
+private fun PosterGridOf(
+    items: List<Meta>?, key: String,
+    onNearEnd: (() -> Unit)? = null, footer: (@Composable () -> Unit)? = null,
+    header: @Composable () -> Unit,
+) {
     val nav = LocalNav.current
+    val state = nav.grid(key)
+    // Ask for more when focus gets within a few rows of the end (re-checked as each page arrives).
+    if (onNearEnd != null && items != null) LaunchedEffect(state, items.size) {
+        snapshotFlow { state.layoutInfo.let { (it.visibleItemsInfo.lastOrNull()?.index ?: 0) >= it.totalItemsCount - 15 } }
+            .distinctUntilChanged().filter { it }.collect { onNearEnd() }
+    }
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(150.dp), state = nav.grid(key),
+        columns = GridCells.Adaptive(150.dp), state = state,
         horizontalArrangement = Arrangement.spacedBy(20.dp), verticalArrangement = Arrangement.spacedBy(20.dp),
         contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 8.dp, bottom = 48.dp),
     ) {
         item(span = { GridItemSpan(maxLineSpan) }) { header() }
         items(items ?: emptyList(), key = { "${it.type}:${it.tmdbId}" }) { m -> CatalogPoster(m, "$key:${m.type}:${m.tmdbId}") }
+        if (footer != null) item(span = { GridItemSpan(maxLineSpan) }) { Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) { footer() } }
     }
     if (items != null) RestoreFocus()
 }

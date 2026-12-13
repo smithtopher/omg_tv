@@ -225,6 +225,7 @@ object Api {
     private val memo = HashMap<String, Pair<Long, Any>>()
     @Suppress("UNCHECKED_CAST")
     fun <T> peek(key: String): T? = memo[key]?.takeIf { System.currentTimeMillis() - it.first < 10 * 60_000 }?.second as T?
+    fun keep(key: String, value: Any) { memo[key] = System.currentTimeMillis() to value }
     private suspend fun <T : Any> memoized(key: String, fn: suspend () -> T): T = peek(key) ?: fn().also { memo[key] = System.currentTimeMillis() to it }
     fun invalidate(prefix: String) { memo.keys.removeAll { it.startsWith(prefix) } }
 
@@ -256,6 +257,12 @@ object Api {
 
     suspend fun catalogList(type: String, which: String): List<Meta> = memoized("list:$type:$which") {
         request("GET", "/api/catalog/list/$type/$which").getJSONArray("items").objects().mapNotNull { meta(it) }
+    }
+
+    /** One page of a list (pages start at 1), and whether there's another after it. Not memoized: the screen keeps its pages. */
+    suspend fun catalogPage(type: String, which: String, page: Int): Pair<List<Meta>, Boolean> {
+        val o = request("GET", "/api/catalog/list/$type/$which?page=$page")
+        return o.getJSONArray("items").objects().mapNotNull { meta(it) } to o.optBoolean("more", false)
     }
 
     /** TMDB's genres for "movie" or "tv"; list them with catalogList(type, "g<id>"). */
