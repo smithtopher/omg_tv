@@ -312,3 +312,44 @@ WTFlicks server (Node, single executable, port 32500)
         ├── direct: byte-range serving
         └── HLS: ffmpeg, copies what the TV can play, converts the rest
 ```
+
+
+## Legal Disclaimer
+
+### Purpose and Intended Use
+
+This software (`omg_tv`) is provided as a general-purpose tool for accessing, organizing, and playing media. It is not intended to facilitate, encourage, or promote copyright infringement or any other unlawful activity.
+
+The software itself does not grant users any license, permission, or other rights to access, download, stream, reproduce, distribute, or otherwise use any third-party media.
+
+### User Responsibility
+
+Users are solely responsible for their use of this software and for ensuring that they possess all necessary rights, licenses, permissions, and authorizations to access, stream, download, reproduce, or otherwise consume any media or content through it.
+
+Users must ensure that their use of the software, including any third-party sources, services, plugins, integrations, URLs, or media libraries they configure or access, complies with all applicable laws, regulations, copyright requirements, and contractual obligations in their jurisdiction.
+
+The author and contributors do not endorse, encourage, or condone unauthorized access to copyrighted content or infringement of intellectual property rights.
+
+### No Warranty
+
+This software is provided **"AS IS" and "AS AVAILABLE"**, without warranties or representations of any kind, express or implied, to the maximum extent permitted by applicable law.
+
+The author and contributors disclaim all implied warranties, including warranties of merchantability, fitness for a particular purpose, non-infringement, accuracy, reliability, and availability.
+
+There is no guarantee that the software will operate uninterrupted, be error-free, or be suitable for any particular purpose.
+
+### Limitation of Liability
+
+To the maximum extent permitted by applicable law, the author and contributors shall not be liable for any indirect, incidental, consequential, special, or punitive damages, or for any loss, claim, liability, or expense arising from or relating to the use, misuse, or inability to use this software, including users' access to, acquisition of, or consumption of third-party media.
+
+Nothing in this disclaimer excludes or limits any liability that cannot lawfully be excluded or limited under applicable law.
+
+### Third-Party Content and Services
+
+This software may interact with third-party websites, services, APIs, and media sources. Such third-party resources are independent of this project, and the author and contributors have no control over their availability, content, licensing, or legal status.
+
+Users are responsible for independently verifying the legitimacy and authorization of any third-party content or service they choose to access.
+
+### Acceptance
+
+By using this software, you acknowledge that you are responsible for your use of it and agree to comply with applicable laws and the rights of third parties.
