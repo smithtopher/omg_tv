@@ -60,7 +60,27 @@
   .tabs.genres { gap: 6px; margin-top: -8px } .tabs.genres button { padding: 4px 11px; font-size: 13px; flex: none }
   @media (max-width: 640px) { .tabs.genres { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-right: -16px; padding-right: 16px } }
   .meta a.genre { color: inherit; text-decoration: underline dotted; text-underline-offset: 3px } .meta a.genre:hover { color: var(--fg) }
-  .search { display: flex; gap: 10px; margin: 6px 0 20px } .search input { flex: 1; max-width: 560px; font-size: 17px }
+  .search { display: flex; gap: 10px; margin: 6px 0 14px } .search .sw { flex: 1; max-width: 560px } .search input { width: 100%; font-size: 17px }
+  .sw { position: relative }
+  .sugg { position: absolute; top: calc(100% + 6px); left: 0; right: 0; min-width: 300px; z-index: 20; padding: 6px; max-height: min(70vh, 560px); overflow: auto;
+          background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 12px 32px #0009 }
+  .sugg a { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 6px 8px; border-radius: 8px }
+  .sugg a.on, .sugg a:hover { background: var(--panel2) }
+  .sugg a.q { grid-template-columns: minmax(0, 1fr) auto; padding: 8px 10px }
+  .sugg img, .sugg .ni { width: 34px; height: 51px; object-fit: cover; border-radius: 4px; background: var(--panel2) }
+  .sugg .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap } .sugg .y { color: var(--mute); font-size: 13px }
+  .sugg .k { font-size: 11px; color: var(--mute); border: 1px solid var(--line); border-radius: 99px; padding: 1px 8px; white-space: nowrap }
+  .sugg .k.res { color: var(--acc); border-color: var(--acc) }
+  .sugg .hd { font-size: 12px; color: var(--mute); padding: 4px 8px 2px } .sugg .none { color: var(--mute); padding: 8px 10px }
+  header .hs { width: 260px } header .hs input { width: 100%; padding: 7px 12px }
+  .recent { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 0 0 20px }
+  .recent .lbl { color: var(--mute); font-size: 13px; margin-right: 2px }
+  .recent a { padding: 4px 12px; border: 1px solid var(--line); border-radius: 99px; background: var(--panel2); font-size: 14px }
+  .recent a:hover { border-color: var(--acc) }
+  .recent button { padding: 3px 10px; font-size: 13px; background: none; border: 0; color: var(--mute) } .recent button:hover { color: var(--fg) }
+  /* Phones: no room for the top-bar box; the Search link (and its page's box) does the job. */
+  @media (min-width: 641px) { nav a[data-k=search] { display: none } }
+  @media (max-width: 640px) { header .hs { display: none } }
 
   .hero { position: relative; margin: -18px -28px 0; min-height: 420px; padding: 60px 28px 30px; display: flex; gap: 30px; align-items: flex-end;
           background-size: cover; background-position: center top }
@@ -157,6 +177,7 @@
     <a href="#/library" data-k="library" class="hide" id="navLib">Library</a>
   </nav>
   <span class="sp"></span>
+  <form class="sw hs" id="hsearch" role="search"><input type="search" id="hq" placeholder="Search films and TV" aria-label="Search films and TV" autocomplete="off"></form>
   <span class="srv" id="srv"></span>
 </header>
 <main id="view"><div class="spin"></div></main>
@@ -450,13 +471,131 @@ async function pageList(type, which) {
   if (on) on.parentNode.scrollLeft = on.offsetLeft - on.parentNode.offsetLeft - 16;
 }
 
+// ---- search: suggestions as you type, recent searches --------------------------------
+
+const RECENT_KEY = 'wtflicks.searches';
+const recentSearches = () => { try { return JSON.parse(store.get(RECENT_KEY) || '[]').filter((x) => typeof x === 'string'); } catch { return []; } };
+function rememberSearch(q) {
+  q = q.trim().slice(0, 100);
+  if (!q) return;
+  store.set(RECENT_KEY, JSON.stringify([q, ...recentSearches().filter((x) => x.toLowerCase() !== q.toLowerCase())].slice(0, 10)));
+}
+const searchHref = (q) => `#/search?q=${encodeURIComponent(q)}`;
+
+// What's in Continue watching, to mark those suggestions "Resume" (fetched at most once a minute).
+let resumeKeys = { at: 0, keys: new Set() };
+function loadResumeKeys() {
+  if (Date.now() - resumeKeys.at < 60000) return;
+  resumeKeys.at = Date.now();
+  api('GET', '/api/recent').then((r) => { resumeKeys.keys = new Set((r.continue || []).map((c) => c.key)); }).catch(() => {});
+}
+
+/**
+ * A dropdown of suggestions under a search input: titles from TMDB while typing (2+ characters,
+ * after a short pause), recent searches when it's empty. Up/Down choose, Enter opens the chosen one
+ * (or runs a full search), Esc closes.
+ */
+let suggSeq = 0;
+function attachSuggest(input, { showRecent = true, clearOnGo = false } = {}) {
+  const wrap = input.closest('.sw');
+  const id = `sugg${++suggSeq}`;
+  const box = h('div', { class: 'sugg hide', id, role: 'listbox' });
+  wrap.append(box);
+  input.setAttribute('role', 'combobox');
+  input.setAttribute('aria-autocomplete', 'list');
+  input.setAttribute('aria-controls', id);
+  input.setAttribute('aria-expanded', 'false');
+  let timer = 0, ctl = null, sel = -1, links = [];
+
+  const close = () => { box.classList.add('hide'); input.setAttribute('aria-expanded', 'false'); input.removeAttribute('aria-activedescendant'); sel = -1; };
+  const open = () => { box.classList.remove('hide'); input.setAttribute('aria-expanded', 'true'); };
+  const mark = (i) => {
+    sel = i;
+    links.forEach((a, j) => { a.classList.toggle('on', j === i); a.setAttribute('aria-selected', String(j === i)); });
+    if (i >= 0) { input.setAttribute('aria-activedescendant', links[i].id); links[i].scrollIntoView({ block: 'nearest' }); }
+    else input.removeAttribute('aria-activedescendant');
+  };
+  const show = (kids) => {
+    box.replaceChildren(...kids);
+    links = [...box.querySelectorAll('a')];
+    links.forEach((a, j) => { a.id = `${id}-${j}`; a.setAttribute('role', 'option'); });
+    mark(-1);
+    kids.length ? open() : close();
+  };
+  const go = (href, remember) => { if (remember) rememberSearch(remember); close(); input.blur(); if (clearOnGo) input.value = ''; location.hash = href; };
+
+  function showRecents() {
+    const r = showRecent ? recentSearches() : [];
+    show(r.length ? [h('div', { class: 'hd' }, 'Recent searches'), ...r.map((q) =>
+      h('a', { class: 'q', href: searchHref(q), onmousedown: (e) => e.preventDefault(), onclick: (e) => { e.preventDefault(); go(searchHref(q), q); } }, h('span', { class: 't' }, q), h('span', { class: 'k' }, '↵')))] : []);
+  }
+
+  async function suggest(q) {
+    ctl?.abort();
+    ctl = new AbortController();
+    const mine = ctl;
+    let items;
+    try {
+      const res = await fetch(`/api/catalog/search?q=${encodeURIComponent(q)}`, { headers: { 'X-Token': token }, signal: mine.signal });
+      if (!res.ok) return;
+      items = (await res.json()).items || [];
+    } catch { return; } // aborted by the next keystroke, or offline: keep what's shown
+    if (mine !== ctl || input.value.trim() !== q || document.activeElement !== input) return;
+    show([
+      ...items.slice(0, 8).map((m) => {
+        const href = `#/${m.type === 'tv' ? 'tv' : 'movie'}/${m.tmdbId}`;
+        const res = resumeKeys.keys.has(`${m.type}:${m.tmdbId}`);
+        return h('a', { href, onmousedown: (e) => e.preventDefault(), onclick: (e) => { e.preventDefault(); go(href, m.title); } },
+          m.poster ? h('img', { src: m.poster.replace('/w342/', '/w92/'), alt: '' }) : h('span', { class: 'ni' }),
+          h('span', {}, h('div', { class: 't' }, m.title), h('div', { class: 'y' }, m.year || '')),
+          h('span', { class: res ? 'k res' : 'k' }, res ? 'Resume' : m.type === 'tv' ? 'TV' : 'Film'));
+      }),
+      items.length
+        ? h('a', { class: 'q', href: searchHref(q), onmousedown: (e) => e.preventDefault(), onclick: (e) => { e.preventDefault(); go(searchHref(q), q); } }, h('span', { class: 't' }, `All results for "${q}"`), h('span', { class: 'k' }, '↵'))
+        : h('div', { class: 'none' }, `Nothing found for "${q}".`),
+    ]);
+  }
+
+  input.addEventListener('input', () => {
+    clearTimeout(timer);
+    const q = input.value.trim();
+    if (q.length < 2) { ctl?.abort(); return q ? close() : showRecents(); }
+    timer = setTimeout(() => suggest(q), 250);
+  });
+  input.addEventListener('focus', () => { loadResumeKeys(); if (!input.value.trim()) showRecents(); });
+  input.addEventListener('blur', () => { clearTimeout(timer); close(); });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      if (box.classList.contains('hide') || !links.length) return;
+      e.preventDefault();
+      const n = links.length;
+      mark(e.key === 'ArrowDown' ? (sel + 1) % n : (sel - 1 + n) % n);
+    } else if (e.key === 'Escape') {
+      if (!box.classList.contains('hide')) { e.preventDefault(); close(); }
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (sel >= 0) return links[sel].click();
+      const q = input.value.trim();
+      if (q) go(searchHref(q), q);
+    }
+  });
+}
+
 async function pageSearch(q) {
-  const input = h('input', { type: 'search', placeholder: 'Search films and TV', value: q || '', 'aria-label': 'Search' });
+  const input = h('input', { type: 'search', placeholder: 'Search films and TV', value: q || '', 'aria-label': 'Search', autocomplete: 'off' });
   const results = h('div');
-  const form = h('form', { class: 'search', onsubmit: (e) => { e.preventDefault(); location.hash = `#/search?q=${encodeURIComponent(input.value.trim())}`; } },
-    input, h('button', { class: 'primary', type: 'submit' }, 'Search'));
-  view.replaceChildren(form, results);
-  input.focus();
+  const form = h('form', { class: 'search', role: 'search', onsubmit: (e) => e.preventDefault() },
+    h('div', { class: 'sw' }, input),
+    h('button', { class: 'primary', type: 'button', onclick: () => { const v = input.value.trim(); if (v) { rememberSearch(v); location.hash = searchHref(v); } } }, 'Search'));
+  attachSuggest(input, { showRecent: false }); // recent searches are shown on the page itself
+  if (q) rememberSearch(q);
+  const recent = recentSearches();
+  const shortcuts = recent.length ? h('div', { class: 'recent', role: 'group', 'aria-label': 'Recent searches' },
+    h('span', { class: 'lbl' }, 'Recent:'),
+    recent.map((r) => h('a', { href: searchHref(r) }, r)),
+    h('button', { type: 'button', onclick: () => { store.set(RECENT_KEY, null); shortcuts.remove(); } }, 'Clear')) : null;
+  view.replaceChildren(...[form, shortcuts, results].filter(Boolean));
+  if (!q) input.focus();
   if (!q) return;
   results.replaceChildren(h('div', { class: 'spin' }));
   const { items } = await api('GET', `/api/catalog/search?q=${encodeURIComponent(q)}`);
@@ -599,6 +738,7 @@ function route() {
   const q = new URLSearchParams(qs || '');
   const parts = (path || '/').split('/').filter(Boolean);
   window.scrollTo(0, 0);
+  $('hsearch').classList.toggle('hide', parts[0] === 'search'); // that page has its own box
   if (!parts.length) { setNav('home'); return load(pageHome); }
   if (parts[0] === 'movies') { setNav('movies'); return load(() => pageList('movie', q.get('l'))); }
   if (parts[0] === 'tv' && !parts[1]) { setNav('tv'); return load(() => pageList('tv', q.get('l'))); }
@@ -1151,6 +1291,8 @@ $('pcc').onclick = (e) => { e.stopPropagation(); subsMenu(); };
 document.addEventListener('click', (e) => { if (!e.composedPath().includes($('pccmenu'))) subsMenu(false); });
 
 // ---- start ----
+$('hsearch').onsubmit = (e) => e.preventDefault(); // Enter is handled by attachSuggest
+attachSuggest($('hq'), { clearOnGo: true });
 let SAB = false;
 async function boot() {
   if (!token) await tryAdminToken();

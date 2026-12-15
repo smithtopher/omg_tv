@@ -102,6 +102,10 @@ Open `http://<server address>:32500/watch` in any browser (Chrome, Edge, Firefox
 network, or click **Watch in this browser** on the setup page. Nothing to install. The first time,
 sign in with your email and code (or just open it in a browser that's signed in to the setup page).
 
+The search box in the top bar (the Search page on phones) suggests titles as you type; ↑/↓ and
+Enter pick one, Enter alone shows all results. The Search page keeps your last 10 searches (in that
+browser) as shortcuts.
+
 It has the same Home / Films / TV / Search as the TV app, resume points shared with your TVs, and a
 player with seeking (←/→ 10 s, Space, F for full screen) and subtitles (**CC**, or C): the
 release's own text subtitles, off until you choose a track, then remembered in that browser with
