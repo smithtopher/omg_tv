@@ -25,7 +25,8 @@ import java.net.URL
  */
 object Updater {
     sealed interface State
-    data class Offer(val version: String, val apk: String) : State
+    /** notes: what changed in each app release since the installed one, newest first (version, text). */
+    data class Offer(val version: String, val apk: String, val notes: List<Pair<String, String>> = emptyList()) : State
     data class Downloading(val version: String, val percent: Int) : State
     data class NeedsPermission(val version: String, val file: File) : State
     data class Failed(val message: String) : State
@@ -58,21 +59,28 @@ object Updater {
         val server = Api.status().optString("version")
         if (server.isBlank()) return "The server didn't say its version."
         val base = "${BuildConfig.UPDATE_URL}/v$server"
-        val latest = withContext(Dispatchers.IO) {
+        val info = withContext(Dispatchers.IO) {
             val c = URL("$base/app.json").openConnection() as HttpURLConnection
             c.connectTimeout = 8000; c.readTimeout = 8000
             try {
                 when (c.responseCode) {
-                    200 -> JSONObject(c.inputStream.bufferedReader().use { it.readText() }).optString("version")
-                    404 -> "" // releases before updates existed
+                    200 -> JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+                    404 -> JSONObject() // releases before updates existed
                     else -> throw Exception("GitHub answered ${c.responseCode}")
                 }
             } finally { c.disconnect() }
         }
+        val latest = info.optString("version")
         // The APK in that release carries the server's version number (it's never older than app.json says).
         if (latest.isEmpty() || !newer(latest, installed) || !newer(server, installed)) return "The app is up to date ($installed)."
         if (!byHand && prefs(ctx).getString("updateLater", null) == server) return ""
-        state = Offer(server, "$base/wtflicks.apk")
+        // Releases before 0.8.21 have no notes: the offer then just has no "What's new".
+        val notes = info.optJSONArray("notes")?.let { a ->
+            (0 until a.length()).mapNotNull { a.optJSONObject(it) }
+                .map { it.optString("version") to it.optString("text") }
+                .filter { (v, t) -> t.isNotBlank() && newer(v, installed) && !newer(v, server) }
+        }.orEmpty()
+        state = Offer(server, "$base/wtflicks.apk", notes)
         return "Version $server is available."
     }
 

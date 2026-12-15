@@ -1,7 +1,7 @@
 # Builds the server for every platform and the signed Fire TV app, tests them, and publishes a
 # GitHub release. Runs when you push a version tag:
 #
-#   git tag v0.8.20 && git push origin v0.8.20
+#   git tag v0.8.21 && git push origin v0.8.21
 #
 # Can also be run by hand (Actions tab → Release → Run workflow) to build and test without publishing.
 #
@@ -149,16 +149,24 @@ jobs:
         # app.json = the last release in which tv-app/ changed. TVs compare it with their own
         # version, so releases that only change the server don't offer anyone an app update.
         run: |
+          # notes = what changed in each of those releases (its commit's subject), newest first,
+          # shown under "What's new" in the TV's update offer.
           APPV="${GITHUB_REF_NAME#v}"
+          NOTES='[]'
           if git rev-parse -q --verify "refs/tags/$GITHUB_REF_NAME" >/dev/null; then
             PREV=""
             for t in $(git tag -l 'v[0-9]*' --sort=v:refname --merged "$GITHUB_REF_NAME"); do
-              if [ -z "$PREV" ] || ! git diff --quiet "$PREV" "$t" -- tv-app; then APPV="${t#v}"; fi
+              if [ -z "$PREV" ] || ! git diff --quiet "$PREV" "$t" -- tv-app; then
+                APPV="${t#v}"
+                S=$(git log -1 --format=%s "$t" | sed -E 's/;? *version [0-9][0-9.]*$//')
+                NOTES=$(jq -c --arg v "$APPV" --arg s "$S" '[{version: $v, text: $s}] + .' <<<"$NOTES")
+              fi
               PREV="$t"
             done
           fi
           [[ "$APPV" =~ ^[0-9] ]] || APPV="0.0.0-ci"
-          echo "{\"version\":\"$APPV\"}" > "$RUNNER_TEMP/apk/app.json"
+          jq -n --arg v "$APPV" --argjson n "$NOTES" '{version: $v, notes: $n[:12]}' > "$RUNNER_TEMP/apk/app.json"
+          cat "$RUNNER_TEMP/apk/app.json"
           echo "App version: $APPV"
       - uses: actions/upload-artifact@v4
         with: { name: apk, path: '${{ runner.temp }}/apk/', if-no-files-found: error }

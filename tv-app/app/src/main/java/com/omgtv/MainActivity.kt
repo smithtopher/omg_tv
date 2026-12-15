@@ -36,6 +36,11 @@ import androidx.compose.runtime.key
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.layout.size
+import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.Image
 import kotlinx.coroutines.delay
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -201,32 +206,54 @@ fun UpdateNotice(s: Updater.State) {
     val scope = rememberCoroutineScope()
     val first = remember { FocusRequester() }
     var noSettings by remember { mutableStateOf(false) }
+    val dim = Color.White.copy(alpha = 0.7f)
     Dialog(onDismissRequest = { if (s is Updater.Offer) Updater.later(ctx) else if (s !is Updater.Downloading) Updater.state = null }) {
         Column(
-            Modifier.width(620.dp).background(Color(0xFF1C1C22), RoundedCornerShape(12.dp)).padding(32.dp),
+            Modifier.width(700.dp).background(Color(0xFF1C1C22), RoundedCornerShape(12.dp)).padding(32.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            // The app's icon beside a title, so it's clear at a glance what this is about.
+            @Composable fun header(title: String, sub: String?) = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                Image(painterResource(R.mipmap.ic_launcher), contentDescription = null, modifier = Modifier.size(72.dp).clip(RoundedCornerShape(16.dp)))
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(title, style = MaterialTheme.typography.headlineSmall)
+                    if (sub != null) Text(sub, color = dim)
+                }
+            }
             when (s) {
                 is Updater.Offer -> {
-                    Text("Update available", style = MaterialTheme.typography.headlineSmall)
-                    Text("WTFlicks ${s.version} is ready to install. You have ${Updater.installed}. Your sign-in and settings are kept.")
+                    header("Update available", "WTFlicks ${Updater.installed} → ${s.version}")
+                    if (s.notes.isNotEmpty()) {
+                        Text("What's new", style = MaterialTheme.typography.titleMedium, color = Accent)
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            s.notes.take(4).forEach { (v, text) ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                    Text(v, color = dim, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.width(52.dp))
+                                    // Release notes are commit subjects: the first clause says it, the rest is detail.
+                                    Text(text.substringBefore(';').substringBefore(" (").trim(), style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                            if (s.notes.size > 4) Text("…and ${s.notes.size - 4} earlier ${if (s.notes.size == 5) "update" else "updates"}", color = dim, style = MaterialTheme.typography.bodyMedium)
+                        }
+                    }
+                    Text("Your sign-in and settings are kept.", color = dim, style = MaterialTheme.typography.bodyMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Button(onClick = { scope.launch { Updater.download(ctx, s) } }, modifier = Modifier.focusRequester(first)) { Text("Update now") }
                         OutlinedButton(onClick = { Updater.later(ctx) }) { Text("Later") }
                     }
                 }
                 is Updater.Downloading -> {
-                    Text("Downloading ${s.version}…", style = MaterialTheme.typography.headlineSmall)
+                    header("Downloading ${s.version}…", "This takes a moment. Android asks you to confirm the install next.")
                     Box(Modifier.fillMaxWidth().height(8.dp).background(Color.White.copy(alpha = 0.15f), RoundedCornerShape(4.dp))) {
                         Box(Modifier.fillMaxHeight().fillMaxWidth(s.percent / 100f).background(Accent, RoundedCornerShape(4.dp)))
                     }
-                    Text("${s.percent}%", color = Color.White.copy(alpha = 0.7f))
+                    Text("${s.percent}%", color = dim)
                 }
                 is Updater.NeedsPermission -> {
-                    Text("One more step", style = MaterialTheme.typography.headlineSmall)
+                    header("One more step", "Only needed once")
                     Text(
                         if (noSettings) "This TV won't open that setting from an app. Go to Settings → My Fire TV → Developer options → Install unknown apps, turn on WTFlicks, then come back and choose Install."
-                        else "To install updates, WTFlicks needs permission to install apps. You only do this once. Turn on WTFlicks on the next screen, then come back.",
+                        else "To install updates, WTFlicks needs permission to install apps. Turn on WTFlicks on the next screen, then come back.",
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Button(onClick = { if (!Updater.openPermission(ctx)) noSettings = true }, modifier = Modifier.focusRequester(first)) { Text("Open settings") }
@@ -235,7 +262,7 @@ fun UpdateNotice(s: Updater.State) {
                     }
                 }
                 is Updater.Failed -> {
-                    Text("Update failed", style = MaterialTheme.typography.headlineSmall)
+                    header("Update failed", null)
                     Text(s.message)
                     Button(onClick = { Updater.state = null }, modifier = Modifier.focusRequester(first)) { Text("Close") }
                 }
