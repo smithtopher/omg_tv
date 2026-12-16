@@ -525,6 +525,10 @@ fun SettingsScreen(onSaved: () -> Unit) {
         }
         status?.let { Text(it) }
         Spacer(Modifier.size(24.dp))
+        var introSound by remember { mutableStateOf(Intro.soundOn(ctx)) }
+        OutlinedButton(onClick = { introSound = !introSound; Intro.setSound(ctx, introSound) }) {
+            Text(if (introSound) "Startup sound: on" else "Startup sound: off")
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Text("App version ${Updater.installed}", color = Muted)
             if (paired) OutlinedButton(onClick = {

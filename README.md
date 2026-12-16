@@ -147,6 +147,9 @@ streamed (compressed archives) can't be saved either.
 - In the player: Left/Right seek ±10 s (hold Right for +60 s), Rewind/Fast-forward ±30 s,
   OK shows controls (audio and subtitle tracks).
 - **Library** lists finished downloads from the folders set on the setup page.
+- The app opens with a short logo animation and jingle; any key skips it. Turn the sound off under
+  **Settings → Startup sound**. The web player shows it once per browser tab and waits for a click
+  ("Click to start"), because browsers only allow sound after one; Esc skips it.
 
 ## How streaming works
 

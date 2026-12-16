@@ -23,6 +23,8 @@ import android.os.SystemClock
 import android.view.KeyEvent
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.type
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.ui.graphics.Brush
@@ -79,7 +81,15 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Bg, surface = Color(0xFF1C1C22))) {
                 CompositionLocalProvider(LocalContentColor provides Color.White, LocalPlay provides ::playStream) {
-                    App(resumeTick.intValue, ::play)
+                    var intro by remember { mutableStateOf(!Intro.shown) }
+                    // While the intro plays, keys only skip it (on release, so the press doesn't reach the app).
+                    Box(Modifier.fillMaxSize().onPreviewKeyEvent {
+                        if (!intro) false
+                        else { if (it.type == KeyEventType.KeyUp) intro = false; true }
+                    }) {
+                        App(resumeTick.intValue, ::play)
+                        if (intro) IntroSplash(onDone = { intro = false })
+                    }
                 }
             }
         }
