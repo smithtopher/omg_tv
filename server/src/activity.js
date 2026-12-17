@@ -16,6 +16,7 @@ import * as nntp from './nntp.js';
 import * as maintenance from './maintenance.js';
 import * as accounts from './accounts.js';
 import * as relay from './relay.js';
+import * as notify from './notify.js';
 
 const HISTORY = path.join(config.dataDir, 'history.jsonl');
 const KEEP_MS = 30 * 24 * 3600_000;
@@ -55,6 +56,7 @@ function playFor(device, ip, mediaId) {
     };
     plays.set(key, p);
     console.log(`[activity] ${p.device}${p.email ? ` of ${p.email}` : ''} (${p.location || ip}) started ${p.title}`);
+    notify.send('stream', { title: `▶ ${p.title}`, message: `${p.device}${p.email ? ` (${p.email})` : ''}${p.location ? `, ${p.location}` : ''}`, priority: 2, tags: ['tv'] });
   }
   if (p.ip !== ip) Object.assign(p, { ip, location: locate(ip) });
   p.last = Date.now();

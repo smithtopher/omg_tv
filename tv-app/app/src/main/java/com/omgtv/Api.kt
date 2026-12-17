@@ -48,6 +48,7 @@ data class SeasonInfo(val number: Int, val name: String, val episodes: Int, val 
 data class Details(
     val meta: Meta, val genres: List<String>, val runtime: Int?, val tagline: String,
     val seasons: List<SeasonInfo>, val progress: WatchProgress?, val trailer: String? = null,
+    val onList: Boolean = false,
 )
 data class Episode(
     val season: Int, val episode: Int, val name: String, val overview: String, val still: String?,
@@ -281,8 +282,17 @@ object Api {
             meta(o)!!, o.optJSONArray("genres")?.let { a -> (0 until a.length()).map { a.getString(it) } } ?: emptyList(),
             o.optIntOrNull("runtime"), o.optString("tagline"),
             o.optJSONArray("seasons")?.objects()?.map { SeasonInfo(it.getInt("number"), it.optString("name"), it.optInt("episodes"), it.optStr("poster")?.let(::abs)) } ?: emptyList(),
-            progress(o.optObj("progress")), o.optStr("trailer"),
+            progress(o.optObj("progress")), o.optStr("trailer"), o.optBoolean("onList"),
         )
+    }
+
+    /** "My WTF Watch List": this person's saved titles, newest first. */
+    suspend fun watchlist(): List<Meta> =
+        request("GET", "/api/watchlist").getJSONArray("items").objects().mapNotNull { meta(it) }.also { keep("watchlist", it) }
+
+    suspend fun setOnList(type: String, tmdbId: Int, on: Boolean) {
+        request("POST", "/api/watchlist", JSONObject().put("type", type).put("tmdbId", tmdbId).put("on", on))
+        invalidate("watchlist")
     }
 
     suspend fun season(tvId: Int, n: Int): List<Episode> =

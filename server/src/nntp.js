@@ -3,6 +3,7 @@
 import tls from 'node:tls';
 import net from 'node:net';
 import { config, events } from './config.js';
+import * as notify from './notify.js';
 
 const CRLF_DOT_CRLF = Buffer.from('\r\n.\r\n');
 const EMPTY = Buffer.alloc(0);
@@ -178,8 +179,10 @@ async function acquire() {
     c.onDead = () => forget(c);
     try {
       await c.open();
+      notify.usenetWorked();
       return c;
     } catch (e) {
+      if (!blocked) notify.usenetFailed(e);
       open--;
       live.delete(c);
       c.fail(e);

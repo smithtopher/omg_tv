@@ -152,6 +152,9 @@ fun HomeScreen(resumeTick: Int, onPlay: (Media) -> Unit) {
     val scope = rememberCoroutineScope()
     var recent by remember { mutableStateOf(Api.peek<Recent>("recent")) }
     LaunchedEffect(resumeTick) { runCatching { Api.recent() }.onSuccess { recent = it } }
+    var list by remember { mutableStateOf(Api.peek<List<Meta>>("watchlist")) }
+    LaunchedEffect(resumeTick) { runCatching { Api.watchlist() }.onSuccess { list = it } }
+    var listMenu by remember { mutableStateOf<Pair<Meta, String>?>(null) } // long-pressed watch list card + its focus key
     var menu by remember { mutableStateOf<Pair<RecentCard, String>?>(null) } // long-pressed card + its focus key
     var focusAfter by remember { mutableStateOf<String?>(null) } // where focus goes when the menu closes
     LaunchedEffect(focusAfter) {
@@ -192,6 +195,19 @@ fun HomeScreen(resumeTick: Int, onPlay: (Media) -> Unit) {
                                     val sub = if (c.action == "next") "Next: ${c.ep}" else listOfNotNull(c.ep.ifEmpty { null }, left).joinToString("  ·  ").ifEmpty { "Resume" }
                                     WideTile(if (c.type == "library") c.name else c.title, sub, c.still ?: c.backdrop, c.backdrop, c.progress, false,
                                         focusRequester = nav.requester(k), onLongClick = { menu = c to k }) { nav.returnKey = k; playCard(c) }
+                                }
+                            }
+                        }
+                    }
+                }
+                list?.takeIf { it.isNotEmpty() }?.let { metas ->
+                    item(key = "watchlist") {
+                        Column {
+                            RowTitle(LIST_NAME)
+                            LazyRow(state = nav.list("home:watchlist"), horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+                                items(metas, key = { "${it.type}:${it.tmdbId}" }) { m ->
+                                    val k = "home:watchlist:${m.type}:${m.tmdbId}"
+                                    PosterTile(m.title, m.subtitle(), m.poster, m.backdrop, focusRequester = nav.requester(k), onLongClick = { listMenu = m to k }) { nav.open(k, m) }
                                 }
                             }
                         }
@@ -250,6 +266,54 @@ fun HomeScreen(resumeTick: Int, onPlay: (Media) -> Unit) {
             LaunchedEffect(Unit) { delay(80); runCatching { first.requestFocus() } }
         }
     }
+    listMenu?.let { (m, k) ->
+        Dialog(onDismissRequest = { listMenu = null; focusAfter = k }) {
+            val first = remember { FocusRequester() }
+            Column(
+                Modifier.background(Color(0xFF1C1C22), RoundedCornerShape(14.dp)).padding(24.dp).width(420.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(m.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Button(onClick = { listMenu = null; nav.open(k, m) }, modifier = Modifier.fillMaxWidth().focusRequester(first)) { Text("Open page") }
+                Button(
+                    onClick = {
+                        listMenu = null
+                        val l = list.orEmpty()
+                        val i = l.indexOf(m)
+                        focusAfter = (l.getOrNull(i + 1) ?: l.getOrNull(i - 1))?.let { "home:watchlist:${it.type}:${it.tmdbId}" }
+                            ?: recent?.continueWatching?.firstOrNull()?.let { "home:continue:${it.key}" }
+                        list = l - m
+                        scope.launch { runCatching { Api.setOnList(m.type, m.tmdbId, false) } }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                ) { Text("Remove from $LIST_NAME") }
+                OutlinedButton(onClick = { listMenu = null; focusAfter = k }, modifier = Modifier.fillMaxWidth()) { Text("Cancel") }
+            }
+            LaunchedEffect(Unit) { delay(80); runCatching { first.requestFocus() } }
+        }
+    }
+}
+
+const val LIST_NAME = "My WTF Watch List"
+
+/** Add / remove a film or show on this person's watch list (starts from what the details said). */
+@Composable
+private fun ListButton(type: String, tmdbId: Int, d: Details?) {
+    val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
+    var on by remember(d) { mutableStateOf(d?.onList == true) }
+    var busy by remember { mutableStateOf(false) }
+    OutlinedButton(onClick = {
+        if (busy || d == null) return@OutlinedButton
+        on = !on; busy = true
+        scope.launch {
+            runCatching { Api.setOnList(type, tmdbId, on) }.onFailure {
+                on = !on
+                Toast.makeText(ctx, "Couldn't change $LIST_NAME: ${it.message}", Toast.LENGTH_LONG).show()
+            }
+            busy = false
+        }
+    }) { Text(if (on) "✓  On My WTF Watch List" else "+  My WTF Watch List") }
 }
 
 // ---------- Movies / TV grids ----------
@@ -545,6 +609,7 @@ private fun MovieDetails(m: Meta, resumeTick: Int) {
                 }
                 if (p != null) OutlinedButton(onClick = { play(req.copy(fromStart = true)) }) { Text("Play from start") }
                 OutlinedButton(onClick = { showReleases = !showReleases }) { Text(if (showReleases) "Hide releases" else "Choose release") }
+                ListButton("movie", m.tmdbId, d)
                 d?.trailer?.let { TrailerButton(it) }
             }
             if (d?.progress?.watched == true) Text("✓ Watched", color = Accent, modifier = Modifier.padding(top = 8.dp))
@@ -582,7 +647,10 @@ private fun ShowDetails(m: Meta, resumeTick: Int) {
                 Poster(m, 150)
                 Column(Modifier.width(900.dp)) {
                     Facts(m, d)
-                    d?.trailer?.let { Box(Modifier.padding(top = 14.dp)) { TrailerButton(it) } }
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(top = 14.dp)) {
+                        ListButton("tv", m.tmdbId, d)
+                        d?.trailer?.let { TrailerButton(it) }
+                    }
                 }
             }
         }

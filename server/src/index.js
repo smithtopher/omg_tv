@@ -15,6 +15,7 @@ import { IMG } from './tmdb.js';
 import * as streams from './streams.js';
 import * as progress from './progress.js';
 import * as recent from './recent.js';
+import * as watchlist from './watchlist.js';
 import * as releases from './releases.js';
 import { clientIp } from './net.js';
 import * as activity from './activity.js';
@@ -22,6 +23,7 @@ import * as geoip from './geoip.js';
 import * as maintenance from './maintenance.js';
 import * as limits from './ratelimit.js';
 import * as accounts from './accounts.js';
+import * as notify from './notify.js';
 import './relay.js'; // starts the Usenet relay if it's switched on
 
 const DISCOVERY_PORT = 32515;
@@ -282,6 +284,7 @@ route('POST', '/api/media/(\\w+)/progress', async ({ m, body, req }) => {
   if (!s && !library.get(m[1])) return { ok: false, watched, maintenance: !!maintenance.state() };
   const title = s ? s.title : { type: 'library' };
   progress.set(progress.ownerOf(req), s?.progressId || m[1], { position: watched ? 0 : position, duration, watched, at: Date.now(), title });
+  if (watched) watchlist.watched(progress.ownerOf(req), title);
   // Players save progress every ~10 s, so this doubles as their maintenance check.
   return { ok: true, watched, maintenance: !!maintenance.state() };
 });
@@ -312,10 +315,13 @@ route('GET', '/api/catalog/search', async ({ q }) => ({ items: await tmdb.search
 
 route('GET', '/api/catalog/movie/(\\d+)', async ({ m, req }) => {
   const d = await tmdb.details('movie', Number(m[1]));
-  return { ...d, ...withProgress(req, 'movie', d.tmdbId) };
+  return { ...d, ...withProgress(req, 'movie', d.tmdbId), onList: watchlist.has(progress.ownerOf(req), 'movie', d.tmdbId) };
 });
 
-route('GET', '/api/catalog/tv/(\\d+)', async ({ m }) => tmdb.details('tv', Number(m[1])));
+route('GET', '/api/catalog/tv/(\\d+)', async ({ m, req }) => {
+  const d = await tmdb.details('tv', Number(m[1]));
+  return { ...d, onList: watchlist.has(progress.ownerOf(req), 'tv', d.tmdbId) };
+});
 
 route('GET', '/api/catalog/tv/(\\d+)/season/(\\d+)', async ({ m, req }) => {
   const tmdbId = Number(m[1]);
@@ -365,6 +371,10 @@ route('POST', '/api/stream', async ({ body, req }) =>
 // The home screen's "Continue watching" and "Watched" rows, for whoever is asking.
 route('GET', '/api/recent', async ({ req }) => recent.rows(progress.ownerOf(req)));
 route('POST', '/api/recent/hide', async ({ body, req }) => recent.hide(progress.ownerOf(req), String(body.key || '')));
+
+// "My WTF Watch List" (watchlist.js): GET the list, POST { type, tmdbId, on } to add or remove.
+route('GET', '/api/watchlist', async ({ req }) => ({ items: await watchlist.items(progress.ownerOf(req)) }));
+route('POST', '/api/watchlist', async ({ body, req }) => watchlist.set(progress.ownerOf(req), body.type, body.tmdbId, body.on !== false));
 
 // ---- server -------------------------------------------------------------
 const server = http.createServer(async (req, res) => {
@@ -485,6 +495,7 @@ server.listen(config.port, HOST, () => {
   const missing = [!config.indexers.length && 'indexer', !config.nntp.host && 'Usenet provider', !config.tmdbKey && 'TMDB key', !config.ffmpeg && 'ffmpeg'].filter(Boolean);
   if (missing.length) console.log(`Still to set up: ${missing.join(', ')}`);
   console.log(`Settings: ${config.settingsFile}`);
+  notify.started();
 });
 
 // LAN discovery: the TV broadcasts "OMGTV?" and we answer with our port. Pointless (and only
@@ -503,6 +514,7 @@ if (process.env.DISCOVERY !== 'off' && !LOOPBACK_ONLY) {
 geoip.refresh();
 
 const shutdown = () => {
+  notify.stopping();
   activity.flush();
   hls.stopAll();
   process.exit(0);

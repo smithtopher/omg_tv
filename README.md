@@ -118,6 +118,11 @@ with ✕ in the browser or by holding OK on the TV; it comes back if you watch i
 and "watched" marks are per person too (per account; setup-page sign-ins count as one person).
 Resume points saved before 0.8.17 were shared by everyone: they still apply until you save your own.
 
+**My WTF Watch List** (both apps): **+ My WTF Watch List** on a film's or show's page saves it for
+later in a row of its own on Home, each person their own list. Remove a title with ✕ in the browser,
+by holding OK on the TV, or with the same button on its page. A film leaves the list by itself once
+you've watched it to the end; a show stays until you remove it.
+
 **Next episode** (both apps): in the last 45 seconds of an episode a "Next episode" card appears
 (click it in the browser, press OK on the TV), and when the episode ends the player offers the next
 one instead of closing. It never starts by itself. Meanwhile the server looks up the next episode's
@@ -187,6 +192,13 @@ server: Apple VideoToolbox, NVIDIA NVENC, Intel Quick Sync, AMD AMF, VA-API, or 
 - **Server** on the setup page charts the computer's CPU, memory, swap and free disk over the last
   hour, day or week, next to WTFlicks' own share. One sample a minute goes to `metrics.jsonl` in the
   settings folder (about 1 MB for the 7 days kept), so the history survives restarts and crashes.
+- **Phone notifications** (setup page, optional) through [ntfy](https://ntfy.sh), a free app for
+  Android and iPhone with no account: subscribe to the topic shown on the setup page. Each can be
+  switched on or off: someone asks for access, someone starts watching, the server starts or
+  restarts, it ran out of memory or stopped unexpectedly (also: memory nearly full for 3 minutes),
+  the Usenet provider stops working (and works again), and less than 3 GB of disk is left.
+  Anyone who knows the topic's name can read the notifications, which include people's emails and
+  what they watch, so keep the long random topic, or use your own ntfy server with an access token.
 - **Maintenance mode** on the setup page takes the server offline, e.g. to have all your Usenet
   connections for something else. It closes every Usenet connection at once (even mid-download)
   and stops all streams. TVs and browsers show "Down for maintenance" with your optional note,

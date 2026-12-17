@@ -149,6 +149,30 @@
       <div class="actions"><button class="primary" id="maintBtn">Start maintenance</button><span class="msg" id="maintOut"></span></div>
     </section>
 
+    <section id="notifyBox">
+      <h2>Phone notifications <span class="opt">optional</span></h2>
+      <p class="lead">Get a notification on your phone when something happens on this server. It uses <a href="https://ntfy.sh" target="_blank" rel="noopener">ntfy</a>, a free app for Android and iPhone with no account needed: install it, tap <b>+</b>, and subscribe to the topic below.</p>
+      <label class="check"><input type="checkbox" id="n-on"> Send notifications</label>
+      <div class="row">
+        <div><label for="n-topic">Topic</label><input type="text" id="n-topic" autocomplete="off" spellcheck="false" maxlength="64"></div>
+        <div><label for="n-server">ntfy server</label><input type="url" id="n-server" placeholder="https://ntfy.sh" spellcheck="false"></div>
+      </div>
+      <p class="muted">Anyone who knows the topic's name can read these notifications (they include people's emails and what they watch), so keep the long random one. <button class="link" id="n-new">New random topic</button></p>
+      <details>
+        <summary>Your own ntfy server</summary>
+        <label for="n-token">Access token (only if your ntfy server needs one)</label>
+        <input type="password" id="n-token" autocomplete="new-password">
+        <label class="check"><input type="checkbox" id="n-clear"> Remove the saved token</label>
+      </details>
+      <p style="margin:14px 0 4px"><b>Tell me when</b></p>
+      <div id="n-events"></div>
+      <div class="actions">
+        <button class="primary" id="saveN">Save</button>
+        <button id="testN">Send a test</button>
+        <span class="msg" id="nMsg"></span>
+      </div>
+    </section>
+
     <section>
       <h2><span class="tick" id="t-pair">✓</span>Connect a TV or browser</h2>
       <ol>
@@ -384,6 +408,7 @@ function fill(s) {
   $('r-on').checked = !!s.relay?.enabled;
   $('r-port').value = s.relay?.port || 5563;
   $('r-conn').value = s.relay?.connections || 50;
+  fillNotify(s.notify);
   $('tmdb').value = '';
   $('tmdb').placeholder = keyPlaceholder(s.tmdbKeySet, s.tmdbKeyHint);
   $('s-url').value = s.sab.url || '';
@@ -453,6 +478,36 @@ $('importSab').onclick = (e) => busy(e.target, async () => {
 });
 
 $('saveR').onclick = (e) => busy(e.target, async () => { await save('rMsg', { relay: { enabled: $('r-on').checked, port: $('r-port').value, connections: $('r-conn').value } }); loadActivity().catch(() => {}); });
+
+// Phone notifications (ntfy)
+function fillNotify(n) {
+  if (!n) return;
+  $('n-on').checked = n.enabled;
+  $('n-topic').value = n.topic || n.suggestedTopic || '';
+  $('n-server').value = n.server === 'https://ntfy.sh' ? '' : n.server;
+  $('n-token').value = '';
+  $('n-token').placeholder = keyPlaceholder(n.tokenSet);
+  $('n-clear').checked = false;
+  $('n-events').replaceChildren(...Object.entries(n.labels).map(([k, label]) => {
+    const l = document.createElement('label');
+    l.className = 'check';
+    const c = Object.assign(document.createElement('input'), { type: 'checkbox', checked: n.events[k] !== false });
+    c.dataset.event = k;
+    l.append(c, ' ' + label);
+    return l;
+  }));
+}
+const notifyBody = () => ({
+  enabled: $('n-on').checked, topic: $('n-topic').value.trim(), server: $('n-server').value.trim() || 'https://ntfy.sh',
+  token: $('n-token').value, clearToken: $('n-clear').checked,
+  events: Object.fromEntries([...document.querySelectorAll('#n-events input')].map((c) => [c.dataset.event, c.checked])),
+});
+$('n-new').onclick = () => {
+  const b = crypto.getRandomValues(new Uint8Array(12));
+  $('n-topic').value = 'wtflicks-' + [...b].map((x) => 'abcdefghijkmnpqrstuvwxyz23456789'[x % 32]).join('');
+};
+$('saveN').onclick = (e) => busy(e.target, () => save('nMsg', { notify: notifyBody() }));
+$('testN').onclick = (e) => busy(e.target, () => test('notify', 'nMsg', notifyBody()));
 
 $('saveT').onclick = (e) => busy(e.target, () => save('tMsg', { tmdbKey: $('tmdb').value }));
 $('testT').onclick = (e) => busy(e.target, () => test('tmdb', 'tMsg', { tmdbKey: $('tmdb').value }));

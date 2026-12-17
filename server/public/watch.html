@@ -441,8 +441,8 @@ async function load(fn) {
 
 // ---- pages ----
 // "Continue watching" (resume, or a show's next episode) and "Watched", this person's own.
-function recentRows(r) {
-  if (!r) return [];
+function recentRows(r, list) {
+  if (!r) return listRow(list);
   const hide = (c, el) => async (ev) => {
     ev.preventDefault(); ev.stopPropagation();
     el.remove();
@@ -479,13 +479,47 @@ function recentRows(r) {
   });
   return [
     ...(cont.length ? [h('h2', { class: 'row' }, 'Continue watching'), h('div', { class: 'strip wide' }, cont)] : []),
+    ...listRow(list),
     ...(done.length ? [h('h2', { class: 'row' }, 'Watched'), h('div', { class: 'strip' }, done)] : []),
   ];
 }
 
+// "My WTF Watch List": titles this person saved for later (server: watchlist.js).
+const LIST_NAME = 'My WTF Watch List';
+function listRow(list) {
+  if (!list?.length) return [];
+  const strip = h('div', { class: 'strip' }, list.map((m) => {
+    const el = card(m);
+    el.prepend(h('button', { class: 'x', title: `Remove from ${LIST_NAME}`, 'aria-label': `Remove from ${LIST_NAME}`, onclick: async (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      el.remove();
+      if (!strip.children.length) { strip.previousElementSibling?.remove(); strip.remove(); }
+      await api('POST', '/api/watchlist', { type: m.type, tmdbId: m.tmdbId, on: false }).catch(() => {});
+    } }, '✕'));
+    return el;
+  }));
+  return [h('h2', { class: 'row' }, LIST_NAME), strip];
+}
+/** The add / remove button on a film's or show's page. */
+function listButton(d) {
+  let on = !!d.onList;
+  const b = h('button', { 'aria-pressed': String(on) });
+  const show = () => { b.textContent = on ? '✓ On My WTF Watch List' : '+ My WTF Watch List'; b.setAttribute('aria-pressed', String(on)); };
+  b.onclick = async () => {
+    on = !on; show(); b.disabled = true;
+    try { await api('POST', '/api/watchlist', { type: d.type, tmdbId: d.tmdbId, on }); }
+    catch (e) { on = !on; show(); alert(`Couldn't change ${LIST_NAME}: ${e.message}`); }
+    b.disabled = false;
+  };
+  show();
+  return b;
+}
+
 async function pageHome() {
-  const [{ rows }, recent] = await Promise.all([api('GET', '/api/catalog/home'), api('GET', '/api/recent').catch(() => null)]);
-  view.replaceChildren(...recentRows(recent), ...rows.flatMap((r) => [
+  const [{ rows }, recent, list] = await Promise.all([
+    api('GET', '/api/catalog/home'), api('GET', '/api/recent').catch(() => null), api('GET', '/api/watchlist').then((r) => r.items).catch(() => []),
+  ]);
+  view.replaceChildren(...recentRows(recent, list), ...rows.flatMap((r) => [
     h('h2', { class: 'row' }, r.title),
     h('div', { class: 'strip' }, r.items.map((m) => card(m))),
   ]));
@@ -763,6 +797,7 @@ async function pageMovie(id) {
       h('button', { class: 'primary', onclick: () => playStream({ type: 'movie', tmdbId: d.tmdbId, label, fromStart: !canResume(p) }) }, canResume(p) ? `▶ Resume from ${fmtTime(p.position)}` : '▶ Play'),
       canResume(p) ? h('button', { onclick: () => playStream({ type: 'movie', tmdbId: d.tmdbId, label, fromStart: true }) }, 'Play from start') : null,
       h('button', { onclick: (e) => { e.target.disabled = true; relSlot.replaceChildren(h('h2', { class: 'row' }, 'Releases'), releaseList('movie', d.tmdbId, null, label)); } }, 'Choose release'),
+      listButton(d),
       trailerButton(d)),
     relSlot);
 }
@@ -774,7 +809,7 @@ async function pageTv(id, season) {
   const eps = h('div', { class: 'eps' }, h('div', { class: 'spin' }));
   const tabs = h('div', { class: 'tabs', style: 'margin-top:22px' }, seasons.map((s) =>
     h('button', { class: s.number === n ? 'on' : '', onclick: () => (location.hash = `#/tv/${id}?s=${s.number}`) }, s.name || `Season ${s.number}`)));
-  view.replaceChildren(hero(d, trailerButton(d)), tabs, eps);
+  view.replaceChildren(hero(d, listButton(d), trailerButton(d)), tabs, eps);
   const { episodes } = await api('GET', `/api/catalog/tv/${id}/season/${n}`);
   const today = new Date().toISOString().slice(0, 10);
   eps.replaceChildren(...episodes.map((e) => {

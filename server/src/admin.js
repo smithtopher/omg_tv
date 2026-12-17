@@ -27,6 +27,7 @@ import * as maintenance from './maintenance.js';
 import * as limits from './ratelimit.js';
 import * as accounts from './accounts.js';
 import * as relay from './relay.js';
+import * as notify from './notify.js';
 
 /* global __ADMIN_HTML__, __WATCH_HTML__, __REGISTER_HTML__, __HLS_JS__ */
 // Packaged builds embed these at build time; from source they're read from disk.
@@ -113,6 +114,12 @@ function keepSecret(typed, saved, sameDestination, what) {
   if (saved && !sameDestination) throw Object.assign(new Error(`Type the ${what} again: a saved one isn't sent to a different server.`), { status: 400 });
   return saved || '';
 }
+/** The ntfy access token: typed, or the saved one (only for the same ntfy server); '' clears it. */
+function notifyToken(b, s) {
+  if (b.clearToken) return '';
+  const server = String(b.server || notify.DEFAULT_SERVER).trim().replace(/\/+$/, '');
+  return keepSecret(b.token, s.notify?.token, server === (s.notify?.server || notify.DEFAULT_SERVER), 'ntfy access token');
+}
 const sameUsenet = (a, b) => String(a.host || '').trim().toLowerCase() === String(b.host || '').trim().toLowerCase()
   && Number(a.port) === Number(b.port) && (!!a.ssl || !b.ssl);
 
@@ -134,6 +141,7 @@ function publicSettings() {
     usenet: { host: s.usenet.host, port: s.usenet.port, ssl: s.usenet.ssl, username: s.usenet.username, connections: s.usenet.connections, passwordSet: !!s.usenet.password },
     sab: { url: s.sab.url, apiKeySet: !!s.sab.apiKey },
     relay: relay.settings(),
+    notify: { ...notify.publicSettings(), suggestedTopic: notify.newTopic() },
     mediaDirs: s.mediaDirs || [],
     encoder: s.encoder || 'auto',
     ffmpegPath: s.ffmpegPath || '',
@@ -185,6 +193,7 @@ function applyEdit(b) {
       connections: Math.max(1, Math.min(relay.MAX_CONNECTIONS, Number(b.relay.connections ?? r.connections) || relay.MAX_CONNECTIONS)),
     };
   }
+  if (b.notify) patch.notify = notify.clean(b.notify, notifyToken(b.notify, s));
   if (Array.isArray(b.mediaDirs)) patch.mediaDirs = b.mediaDirs.map((d) => String(d).trim()).filter(Boolean);
   if (typeof b.encoder === 'string') patch.encoder = b.encoder;
   if (typeof b.ffmpegPath === 'string') patch.ffmpegPath = b.ffmpegPath.trim();
@@ -254,6 +263,10 @@ async function runTest(kind, b) {
     const r = await sab.test({ url, apiKey: keepSecret(b.apiKey, s.sab.apiKey, url === s.sab.url, 'SABnzbd API key') });
     return { message: `Connected to SABnzbd ${r.version}` };
   }
+  if (kind === 'notify') {
+    await notify.test(notify.clean({ ...b, enabled: true }, notifyToken(b, s)));
+    return { message: 'Sent: check your phone' };
+  }
   if (kind === 'ffmpeg') {
     const list = await hls.probeEncoders();
     return { message: list.length ? `Working encoders: ${list.filter((x) => x.works).map((x) => x.name).join(', ') || 'none'}` : 'ffmpeg not found', encoders: list };
@@ -278,6 +291,12 @@ async function register(req, res, ip) {
     // Accepted (stored, or the email already has an account): same answer, and it counts either way.
     limits.registrations.use(ip);
     console.log(stored ? `[accounts] ${accounts.normaliseEmail(b.email)} asked for access from ${whereFrom(ip)}` : `[accounts] repeat request for an existing account from ${whereFrom(ip)}`);
+    if (stored) {
+      notify.send('register', {
+        title: 'New access request', priority: 4, tags: ['bust_in_silhouette'],
+        message: `${accounts.normaliseEmail(b.email)} from ${locate(ip) || ip} asks to watch. Approve or decline under People on the setup page.`,
+      });
+    }
     json(res, 200, { ok: true, message: 'Request received. Once the server\'s owner approves it, sign in on your TV or in your browser with this email and code.' });
   } catch (e) {
     json(res, e.status || 400, { error: e.status ? e.message : 'Bad request' });

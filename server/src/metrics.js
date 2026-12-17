@@ -10,6 +10,7 @@ import { config } from './config.js';
 import * as hls from './transcode.js';
 import * as nntp from './nntp.js';
 import { playingCount } from './activity.js';
+import * as notify from './notify.js';
 
 const FILE = path.join(config.dataDir, 'metrics.jsonl');
 const EVERY_MS = 60_000;
@@ -68,6 +69,7 @@ function sample() {
   const row = [Date.now(), pct(sys), pct(server), mem.used, process.memoryUsage().rss, mem.swapUsed,
     disk ? disk.free : null, playingCount(), hls.count(), nntp.poolStats().open, first ? 1 : 0];
   first = false;
+  notify.check(mem, disk);
   fs.appendFile(FILE, JSON.stringify(row) + '\n', () => {});
 }
 
