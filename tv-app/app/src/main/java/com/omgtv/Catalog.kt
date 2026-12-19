@@ -318,6 +318,13 @@ private fun ListButton(type: String, tmdbId: Int, d: Details?) {
 
 // ---------- Movies / TV grids ----------
 
+/** The year filter's choices: no filter, the last four years one by one, then decades, then "Older". */
+private fun yearChoices(): List<Pair<String, String>> {
+    val now = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR)
+    return listOf("" to "Any year") + (now downTo now - 3).map { "$it" to "$it" } +
+        (now / 10 * 10 downTo 1960 step 10).map { "${it}s" to "${it}s" } + ("older" to "Older")
+}
+
 private val MOVIE_LISTS = listOf("trending" to "Trending", "popular" to "Popular", "top_rated" to "Top rated", "now_playing" to "In cinemas")
 private val TV_LISTS = listOf("trending" to "Trending", "popular" to "Popular", "top_rated" to "Top rated", "on_the_air" to "On the air")
 
@@ -325,9 +332,10 @@ private val TV_LISTS = listOf("trending" to "Trending", "popular" to "Popular", 
 fun CatalogScreen(type: String) {
     val nav = LocalNav.current
     var which by remember { mutableStateOf(nav.choice[type] ?: "trending") }
+    var year by remember { mutableStateOf(nav.choice["year:$type"] ?: "") }
     // Infinite scrolling: the pages loaded so far, kept in Api's cache so coming back to the tab
     // finds the same titles (and focus can return to one far down).
-    val pagesKey = "pages:$type:$which"
+    val pagesKey = "pages:$type:$which:$year"
     var paged by remember(pagesKey) { mutableStateOf(Api.peek<Paged>(pagesKey)) }
     var error by remember(pagesKey) { mutableStateOf<String?>(null) }
     var busy by remember(pagesKey) { mutableStateOf(false) }
@@ -338,7 +346,7 @@ fun CatalogScreen(type: String) {
         busy = true
         scope.launch {
             try {
-                val (got, more) = Api.catalogPage(type, which, (cur?.page ?: 0) + 1)
+                val (got, more) = Api.catalogPage(type, which, year, (cur?.page ?: 0) + 1)
                 // Pages overlap a little (popularity shifts between requests): skip titles already shown.
                 val seen = cur?.items.orEmpty().mapTo(HashSet()) { it.tmdbId }
                 val next = Paged(cur?.items.orEmpty() + got.filter { seen.add(it.tmdbId) }, (cur?.page ?: 0) + 1, more)
@@ -362,14 +370,18 @@ fun CatalogScreen(type: String) {
     // Picking swaps the chip from outlined to filled, which drops focus (it ended up on the tab bar,
     // losing your place in the genre row): put it back on the chip just picked.
     val picked = remember { FocusRequester() }
-    var refocus by remember { mutableStateOf(false) }
-    LaunchedEffect(which) { if (refocus) { delay(50); runCatching { picked.requestFocus() }; refocus = false } }
-    @Composable fun Chip(k: String, label: String, modifier: Modifier = Modifier) {
-        val pick = { if (which != k) { which = k; nav.choice[type] = k; refocus = true } }
-        if (which == k) Button(onClick = pick, modifier = modifier.focusRequester(picked)) { Text(label) }
-        else OutlinedButton(onClick = pick, modifier = modifier) { Text(label) }
+    val pickedYear = remember { FocusRequester() }
+    var refocus by remember { mutableStateOf<FocusRequester?>(null) }
+    LaunchedEffect(which, year) { refocus?.let { delay(50); runCatching { it.requestFocus() }; refocus = null } }
+    @Composable fun Chip(on: Boolean, label: String, modifier: Modifier, requester: FocusRequester, pick: () -> Unit) {
+        val click = { if (!on) { pick(); refocus = requester } }
+        if (on) Button(onClick = click, modifier = modifier.focusRequester(requester)) { Text(label) }
+        else OutlinedButton(onClick = click, modifier = modifier) { Text(label) }
     }
-    PosterGridOf(items, "grid:$type:$which", onNearEnd = { if (error == null) loadNext() }, footer = {
+    @Composable fun Chip(k: String, label: String, modifier: Modifier = Modifier) =
+        Chip(which == k, label, modifier, picked) { which = k; nav.choice[type] = k }
+    val years = remember { yearChoices() }
+    PosterGridOf(items, "grid:$type:$which:$year", onNearEnd = { if (error == null) loadNext() }, footer = {
         when {
             paged == null -> {}
             error != null -> OutlinedButton(onClick = { error = null; loadNext() }) { Text("Couldn't load more. Try again") }
@@ -381,6 +393,9 @@ fun CatalogScreen(type: String) {
                 options.forEach { (k, label) -> Chip(k, label) }
             }
             if (genres.isNotEmpty()) SlidingRow(genres, selected = genres.indexOfFirst { "g${it.first}" == which }) { (id, name), m -> Chip("g$id", name, m) }
+            SlidingRow(years, selected = years.indexOfFirst { it.first == year }) { (y, label), m ->
+                Chip(year == y, label, m, pickedYear) { year = y; nav.choice["year:$type"] = y }
+            }
             when {
                 items == null && loading -> Text("Loading…", color = Muted, modifier = Modifier.padding(top = 16.dp))
                 items == null && error != null -> Text("Can't load: $error", modifier = Modifier.padding(top = 16.dp))

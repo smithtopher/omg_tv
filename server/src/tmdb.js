@@ -158,19 +158,55 @@ export async function genres(type) {
 
 export const MAX_PAGE = 50; // 1,000 titles; TMDB itself stops at 500 pages
 
+const OLDEST_DECADE = 1960; // "Older" is everything before it
+
+/**
+ * A year filter: "2025" (that year), "1990s" (that decade) or "older" (before 1960). Returns
+ * [from, to] as YYYY-MM-DD, `to` never later than today, or null for no filter. Throws on nonsense.
+ */
+export function yearRange(year) {
+  if (!year) return null;
+  const today = new Date().toISOString().slice(0, 10);
+  const now = Number(today.slice(0, 4));
+  const bad = () => { throw Object.assign(new Error(`unknown year ${year}`), { status: 400 }); };
+  let from, to;
+  if (year === 'older') [from, to] = [1870, OLDEST_DECADE - 1];
+  else if (/^\d{4}$/.test(year)) [from, to] = [Number(year), Number(year)];
+  else if (/^\d{3}0s$/.test(year)) { from = Number(year.slice(0, 4)); to = from + 9; }
+  else bad();
+  if (from < 1870 || from > now) bad();
+  const end = `${to}-12-31`;
+  return [`${from}-01-01`, end < today ? end : today];
+}
+
 /**
  * One page of a list: `which` is a named list (trending, popular, ...) or `g<genre id>`: that genre,
- * most popular first. Returns { items, more } where `more` says whether a next page exists.
+ * most popular first. `year` (see yearRange) narrows any of them to titles first released then: the
+ * named lists turn into the most popular titles of those years (Top rated: the best rated), since
+ * TMDB's trending and in-cinemas lists can't be filtered. Returns { items, more } where `more` says
+ * whether a next page exists.
  */
-export async function listPage(type, which, page = 1) {
+export async function listPage(type, which, page = 1, year = '') {
   need();
   page = Math.min(Math.max(1, Math.floor(page) || 1), MAX_PAGE);
   const g = /^g(\d+)$/.exec(which);
-  const p = g ? `/discover/${type}` : LISTS[`${type}:${which}`];
-  if (!p) throw Object.assign(new Error(`unknown list ${type}/${which}`), { status: 404 });
-  return fresh(`${type}:${which}:${page}`, 3600_000, async () => {
-    // For genres, a minimum vote count keeps out the unknowns that discover otherwise ranks high.
-    const params = g ? { with_genres: g[1], sort_by: 'popularity.desc', 'vote_count.gte': 50, include_adult: 'false', page } : { page };
+  const range = yearRange(year);
+  if (!g && !LISTS[`${type}:${which}`]) throw Object.assign(new Error(`unknown list ${type}/${which}`), { status: 404 });
+  const discover = g || range;
+  const p = discover ? `/discover/${type}` : LISTS[`${type}:${which}`];
+  return fresh(`${type}:${which}:${year}:${page}`, 3600_000, async () => {
+    let params = { page };
+    if (discover) {
+      // A minimum vote count keeps out the unknowns that discover otherwise ranks high.
+      const best = which === 'top_rated';
+      params = { sort_by: best ? 'vote_average.desc' : 'popularity.desc', 'vote_count.gte': best ? 300 : 50, include_adult: 'false', page };
+      if (g) params.with_genres = g[1];
+      if (range) {
+        const field = type === 'movie' ? 'primary_release_date' : 'first_air_date';
+        params[`${field}.gte`] = range[0];
+        params[`${field}.lte`] = range[1];
+      }
+    }
     const r = await get(p, params);
     const items = (r?.results || []).filter((x) => x.poster_path).map((x) => shape(x, type));
     return { items, more: page < Math.min(r?.total_pages || 0, MAX_PAGE) };

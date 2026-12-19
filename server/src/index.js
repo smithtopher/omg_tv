@@ -307,7 +307,7 @@ route('GET', '/api/catalog/home', async () => {
   return { rows: rows.map(([title, type, which], i) => ({ title, type, which, items: lists[i] })).filter((r) => r.items.length) };
 });
 
-route('GET', '/api/catalog/list/(movie|tv)/(\\w+)', async ({ m, q }) => tmdb.listPage(m[1], m[2], Number(q.get('page') || 1)));
+route('GET', '/api/catalog/list/(movie|tv)/(\\w+)', async ({ m, q }) => tmdb.listPage(m[1], m[2], Number(q.get('page') || 1), q.get('year') || ''));
 
 route('GET', '/api/catalog/genres/(movie|tv)', async ({ m }) => ({ genres: await tmdb.genres(m[1]) }));
 

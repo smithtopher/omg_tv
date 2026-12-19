@@ -530,12 +530,21 @@ const LISTS = {
   tv: [['trending', 'Trending'], ['popular', 'Popular'], ['on_the_air', 'On the air'], ['top_rated', 'Top rated']],
 };
 const genresOf = {}; // type -> promise of [{id, name}]
-const listHref = (type, k) => `#/${type === 'tv' ? 'tv' : 'movies'}?l=${k}`;
-async function pageList(type, which) {
+const listHref = (type, k, y) => `#/${type === 'tv' ? 'tv' : 'movies'}?l=${k}${y ? `&y=${y}` : ''}`;
+/** The year filter's choices: no filter, the last four years one by one, then decades, then "Older". */
+function yearChoices() {
+  const now = new Date().getFullYear(), out = [['', 'Any year']];
+  for (let y = now; y > now - 4; y--) out.push([String(y), String(y)]);
+  for (let d = Math.floor(now / 10) * 10; d >= 1960; d -= 10) out.push([`${d}s`, `${d}s`]);
+  return [...out, ['older', 'Older']];
+}
+async function pageList(type, which, year) {
   which = which || 'trending';
-  const chip = ([k, label]) => h('button', { class: k === which ? 'on' : '', onclick: () => (location.hash = listHref(type, k)) }, label);
+  year = year || '';
+  const chip = ([k, label]) => h('button', { class: k === which ? 'on' : '', onclick: () => (location.hash = listHref(type, k, year)) }, label);
+  const yearChip = ([y, label]) => h('button', { class: y === year ? 'on' : '', onclick: () => (location.hash = listHref(type, which, y)) }, label);
   genresOf[type] ||= api('GET', `/api/catalog/genres/${type}`).then((r) => r.genres).catch(() => { delete genresOf[type]; return []; });
-  const getPage = (p) => api('GET', `/api/catalog/list/${type}/${which}?page=${p}`);
+  const getPage = (p) => api('GET', `/api/catalog/list/${type}/${which}?page=${p}${year ? `&year=${year}` : ''}`);
   const [genres, first] = await Promise.all([genresOf[type], getPage(1).catch(() => ({ items: [], more: false }))]);
   // Pages overlap a little (popularity shifts between requests), so skip titles already shown.
   const seen = new Set();
@@ -545,6 +554,7 @@ async function pageList(type, which) {
   view.replaceChildren(...[
     h('div', { class: 'tabs' }, LISTS[type].map(chip)),
     genres.length ? h('div', { class: 'tabs genres', role: 'group', 'aria-label': 'Genres' }, genres.map((g) => chip([`g${g.id}`, g.name]))) : null,
+    h('div', { class: 'tabs genres', role: 'group', 'aria-label': 'Years' }, yearChoices().map(yearChip)),
     first.items.length ? grid : h('p', { style: 'color:var(--mute)' }, 'Nothing to show here right now.'),
     first.items.length ? foot : null].filter(Boolean));
   // Infinite scrolling: fetch the next page when the bottom comes within a screen or so.
@@ -569,8 +579,8 @@ async function pageList(type, which) {
     if (ok && more && foot.isConnected) { io.unobserve(foot); io.observe(foot); } // still in view: keep going
   }, { rootMargin: '0px 0px 1200px 0px' });
   if (first.items.length) io.observe(foot);
-  const on = view.querySelector('.tabs.genres .on'); // phones: the genre row scrolls sideways
-  if (on) on.parentNode.scrollLeft = on.offsetLeft - on.parentNode.offsetLeft - 16;
+  // Phones: the genre and year rows scroll sideways; bring the chosen chips into view.
+  for (const on of view.querySelectorAll('.tabs.genres .on')) on.parentNode.scrollLeft = on.offsetLeft - on.parentNode.offsetLeft - 16;
 }
 
 // ---- search: suggestions as you type, recent searches --------------------------------
@@ -843,8 +853,8 @@ function route() {
   window.scrollTo(0, 0);
   $('hsearch').classList.toggle('hide', parts[0] === 'search'); // that page has its own box
   if (!parts.length) { setNav('home'); return load(pageHome); }
-  if (parts[0] === 'movies') { setNav('movies'); return load(() => pageList('movie', q.get('l'))); }
-  if (parts[0] === 'tv' && !parts[1]) { setNav('tv'); return load(() => pageList('tv', q.get('l'))); }
+  if (parts[0] === 'movies') { setNav('movies'); return load(() => pageList('movie', q.get('l'), q.get('y'))); }
+  if (parts[0] === 'tv' && !parts[1]) { setNav('tv'); return load(() => pageList('tv', q.get('l'), q.get('y'))); }
   if (parts[0] === 'search') { setNav('search'); return load(() => pageSearch(q.get('q'))); }
   if (parts[0] === 'library') { setNav('library'); return load(pageLibrary); }
   if (parts[0] === 'movie') { setNav(null); return load(() => pageMovie(parts[1])); }

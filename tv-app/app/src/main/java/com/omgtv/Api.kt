@@ -260,9 +260,9 @@ object Api {
         request("GET", "/api/catalog/list/$type/$which").getJSONArray("items").objects().mapNotNull { meta(it) }
     }
 
-    /** One page of a list (pages start at 1), and whether there's another after it. Not memoized: the screen keeps its pages. */
-    suspend fun catalogPage(type: String, which: String, page: Int): Pair<List<Meta>, Boolean> {
-        val o = request("GET", "/api/catalog/list/$type/$which?page=$page")
+    /** One page of a list (pages start at 1; year: "", "2025", "1990s" or "older"), and whether there's another after it. Not memoized: the screen keeps its pages. */
+    suspend fun catalogPage(type: String, which: String, year: String, page: Int): Pair<List<Meta>, Boolean> {
+        val o = request("GET", "/api/catalog/list/$type/$which?page=$page" + if (year.isEmpty()) "" else "&year=${enc(year)}")
         return o.getJSONArray("items").objects().mapNotNull { meta(it) } to o.optBoolean("more", false)
     }
 
