@@ -136,6 +136,18 @@ fun App(resumeTick: Int, onPlay: (Media) -> Unit) {
     LaunchedEffect(Unit) { runCatching { tabFocus.requestFocus() } }
     BackHandler(enabled = show != null && nav.detail == null) { show = null; runCatching { tabFocus.requestFocus() } }
     BackHandler(enabled = nav.detail != null) { nav.detail = null }
+    // Back from the player's "Choose another release": that title's page, its releases listed.
+    // (returnKey is left alone, so Back from there lands on the card that started it.)
+    LaunchedEffect(ReleasePick.request) {
+        val r = ReleasePick.request ?: return@LaunchedEffect
+        // Cleared only at the end: clearing it restarts this effect, which would cancel the lookup.
+        val meta = runCatching { Api.details(r.type, r.tmdbId).meta }.getOrNull()
+        if (meta != null) {
+            nav.pick = r // the page picks this up, also when it's the one already open
+            nav.detail = meta
+        }
+        ReleasePick.request = null
+    }
     val backdrop = remember { mutableStateOf<String?>(null) }
     // Tabs switch on focus (Plex-style), but only when the user is actually moving along the tab row.
     // Otherwise a screen change that drops focus onto a tab would hijack the selection.

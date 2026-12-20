@@ -119,6 +119,9 @@
   #player { position: fixed; inset: 0; z-index: 20; background: #000; display: flex; align-items: center; justify-content: center }
   #player video { width: 100%; height: 100%; background: #000 }
   #player .status { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; padding: 30px; white-space: pre-line; font-size: 18px; color: #ddd; pointer-events: none }
+  #player .status .pfail { pointer-events: auto; display: flex; gap: 12px; justify-content: center; margin-top: 22px }
+  #player .status:has(.pfail) { align-content: center }
+  .ep, .hero + div { scroll-margin-top: 80px }
   #player .top, #player .ctl { position: absolute; left: 0; right: 0; padding: 16px 22px; transition: opacity .25s }
   #player .top { top: 0; background: linear-gradient(#000c, transparent); display: flex; align-items: center; gap: 14px }
   #player .top .name { font-weight: 650; font-size: 17px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
@@ -797,7 +800,7 @@ async function saveRelease(b, body) {
   }
 }
 
-async function pageMovie(id) {
+async function pageMovie(id, rel) {
   const d = await api('GET', `/api/catalog/movie/${id}`);
   const label = `${d.title}${d.year ? ` (${d.year})` : ''}`;
   const relSlot = h('div');
@@ -806,13 +809,14 @@ async function pageMovie(id) {
     hero(d,
       h('button', { class: 'primary', onclick: () => playStream({ type: 'movie', tmdbId: d.tmdbId, label, fromStart: !canResume(p) }) }, canResume(p) ? `▶ Resume from ${fmtTime(p.position)}` : '▶ Play'),
       canResume(p) ? h('button', { onclick: () => playStream({ type: 'movie', tmdbId: d.tmdbId, label, fromStart: true }) }, 'Play from start') : null,
-      h('button', { onclick: (e) => { e.target.disabled = true; relSlot.replaceChildren(h('h2', { class: 'row' }, 'Releases'), releaseList('movie', d.tmdbId, null, label)); } }, 'Choose release'),
+      h('button', { class: 'choose', onclick: (e) => { e.target.disabled = true; relSlot.replaceChildren(h('h2', { class: 'row' }, 'Releases'), releaseList('movie', d.tmdbId, null, label)); } }, 'Choose release'),
       listButton(d),
       trailerButton(d)),
     relSlot);
+  if (rel) { view.querySelector('button.choose').click(); relSlot.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
 }
 
-async function pageTv(id, season) {
+async function pageTv(id, season, rel) {
   const d = await api('GET', `/api/catalog/tv/${id}`);
   const seasons = d.seasons || [];
   const n = Number(season) || seasons[0]?.number || 1;
@@ -837,9 +841,11 @@ async function pageTv(id, season) {
         h('p', {}, e.overview)),
       h('div', { class: 'btns' },
         future ? h('span', { class: 'muted' }, 'Not out yet') : h('button', { class: 'primary', onclick: () => playStream({ ...req, fromStart: !canResume(p) }) }, canResume(p) ? `▶ ${fmtTime(p.position)}` : '▶ Play'),
-        future ? null : h('button', { onclick: (ev) => { ev.target.disabled = true; relSlot.replaceChildren(releaseList('tv', d.tmdbId, { season: e.season, episode: e.episode }, label)); } }, 'Releases')),
+        future ? null : h('button', { class: 'rels', 'data-ep': e.episode, onclick: (ev) => { ev.target.disabled = true; relSlot.replaceChildren(releaseList('tv', d.tmdbId, { season: e.season, episode: e.episode }, label)); } }, 'Releases')),
       relSlot);
   }));
+  const b = rel && eps.querySelector(`button.rels[data-ep="${Number(rel)}"]`);
+  if (b) { b.click(); b.closest('.ep').scrollIntoView({ behavior: 'smooth', block: 'start' }); }
 }
 
 // ---- router ----
@@ -857,8 +863,8 @@ function route() {
   if (parts[0] === 'tv' && !parts[1]) { setNav('tv'); return load(() => pageList('tv', q.get('l'), q.get('y'))); }
   if (parts[0] === 'search') { setNav('search'); return load(() => pageSearch(q.get('q'))); }
   if (parts[0] === 'library') { setNav('library'); return load(pageLibrary); }
-  if (parts[0] === 'movie') { setNav(null); return load(() => pageMovie(parts[1])); }
-  if (parts[0] === 'tv') { setNav(null); return load(() => pageTv(parts[1], q.get('s'))); }
+  if (parts[0] === 'movie') { setNav(null); return load(() => pageMovie(parts[1], q.get('rel'))); }
+  if (parts[0] === 'tv') { setNav(null); return load(() => pageTv(parts[1], q.get('s'), q.get('rel'))); }
   location.hash = '#/';
 }
 window.addEventListener('hashchange', route);
@@ -911,7 +917,13 @@ async function playStream(req) {
   } catch (e) {
     if (e instanceof NeedsPairing) { closePlayer(); return showPairing(); }
     if (e instanceof Maintenance) { M.resume = () => playStream(req); return; }
-    pstatus(`Can't stream this one\n\n${e.message}\n\nChoose another release under "Releases", or download it.`);
+    pstatus(`Can't stream this one\n\n${e.message}`);
+    // Back to the title's page with the release list open (for an episode: that episode's).
+    const href = req.type === 'tv' ? `#/tv/${req.tmdbId}?s=${req.season}&rel=${req.episode}` : `#/movie/${req.tmdbId}?rel=1`;
+    $('pstatus').append(h('div', { class: 'pfail' },
+      h('button', { class: 'primary', onclick: () => { closePlayer(false); if (location.hash === href) route(); else location.hash = href; } }, 'Choose another release'),
+      h('button', { onclick: () => closePlayer() }, 'Back')));
+    $('pstatus').querySelector('button').focus();
   }
 }
 
@@ -1059,7 +1071,7 @@ function updateTime() {
   $('pplay').textContent = video.paused ? '▶' : '❚❚';
 }
 
-function closePlayer() {
+function closePlayer(reroute = true) {
   startSeq++; // ignore any start still in flight
   saveProgress();
   clearInterval(P.progressTimer);
@@ -1072,7 +1084,7 @@ function closePlayer() {
   document.body.style.overflow = '';
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   pstatus('');
-  route(); // refresh progress bars
+  if (reroute) route(); // refresh progress bars
 }
 
 let seeking = false;

@@ -111,6 +111,9 @@ class PlayerActivity : ComponentActivity() {
     private var warmed = false
     private var nextChip by mutableStateOf(false)
     private var endCard by mutableStateOf(false)
+    // Couldn't open or play: the message, with buttons to pick another release or go back.
+    private var failure by mutableStateOf<Pair<String, String>?>(null)
+    private var request: StreamRequest? = null // what was asked for (null for library files)
     private val clientId by lazy {
         getSharedPreferences("omgtv", MODE_PRIVATE).let { p ->
             p.getString("clientId", null) ?: UUID.randomUUID().toString().also { p.edit().putString("clientId", it).apply() }
@@ -168,7 +171,7 @@ class PlayerActivity : ComponentActivity() {
             addView(view)
             addView(status, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
             addView(osd, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply { setMargins(0, 48, 48, 0) })
-            addView(ComposeView(this@PlayerActivity).apply { setContent { NextOverlay() } })
+            addView(ComposeView(this@PlayerActivity).apply { setContent { NextOverlay(); FailOverlay() } })
         })
         lifecycleScope.launch { while (true) { delay(1000); updateNextOffer() } }
 
@@ -196,6 +199,7 @@ class PlayerActivity : ComponentActivity() {
             releaseId = intent.getStringExtra("releaseId"),
             label = name,
         )
+        request = req
         status.text = "$name\n\n" + if (req.releaseId != null) "Opening release…" else "Finding the best release…"
         lifecycleScope.launch {
             try {
@@ -209,9 +213,7 @@ class PlayerActivity : ComponentActivity() {
             } catch (e: MaintenanceException) {
                 waitOutMaintenance(e.note) { openStream(name) }
             } catch (e: Exception) {
-                status.text = "Can't stream this one\n\n${e.message}\n\nHold OK on it to pick another release or download it."
-                delay(9000)
-                finish()
+                fail("Can't stream this one", e.message ?: e.toString())
             }
         }
     }
@@ -246,10 +248,7 @@ class PlayerActivity : ComponentActivity() {
             } catch (e: MaintenanceException) {
                 waitOutMaintenance(e.note) { start(at, forceHls) }
             } catch (e: Exception) {
-                status.visibility = View.VISIBLE
-                status.text = "Playback failed\n\n${e.message}"
-                delay(6000)
-                finish()
+                fail("Playback failed", e.message ?: e.toString())
             }
         }
     }
@@ -346,7 +345,7 @@ class PlayerActivity : ComponentActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (endCard) return super.dispatchKeyEvent(event) // its buttons have the focus; Back closes the player
+        if (endCard || failure != null) return super.dispatchKeyEvent(event) // its buttons have the focus; Back closes the player
         if (event.action == KeyEvent.ACTION_DOWN) {
             val controlsHidden = !view.isControllerFullyVisible
             when (event.keyCode) {
@@ -389,6 +388,46 @@ class PlayerActivity : ComponentActivity() {
                 .putExtra("name", (if (show.isNotBlank()) "$show · " else "") + n.label),
         )
         finish()
+    }
+
+    private fun fail(title: String, message: String) {
+        status.visibility = View.GONE
+        player.stop()
+        view.hideController()
+        view.useController = false
+        failure = title to message
+    }
+
+    /** Back to the app, on this title's page with its releases listed (for an episode: that episode's). */
+    private fun chooseRelease() {
+        request?.let { ReleasePick.request = it.copy(releaseId = null, fromStart = false) }
+        finish()
+    }
+
+    @androidx.compose.runtime.Composable
+    private fun FailOverlay() {
+        val (title, message) = failure ?: return
+        MaterialTheme(colorScheme = darkColorScheme(primary = Accent)) {
+            Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color(0xF0000000)), contentAlignment = Alignment.Center) {
+                val focus = remember { FocusRequester() }
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(900.dp)) {
+                    Text(title, color = androidx.compose.ui.graphics.Color.White, fontSize = 30.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.height(10.dp))
+                    request?.label?.takeIf { it.isNotBlank() }?.let { Text(it, color = Accent, fontSize = 18.sp, maxLines = 2) }
+                    Spacer(Modifier.height(14.dp))
+                    Text(message, color = androidx.compose.ui.graphics.Color(0xFFCCCCCC), fontSize = 17.sp, maxLines = 6,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+                    Spacer(Modifier.height(28.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        if (request != null) Button(onClick = ::chooseRelease, modifier = Modifier.focusRequester(focus)) { Text("Choose another release") }
+                        val back = Modifier.then(if (request == null) Modifier.focusRequester(focus) else Modifier)
+                        if (request != null) OutlinedButton(onClick = ::finish, modifier = back) { Text("Back") }
+                        else Button(onClick = ::finish, modifier = back) { Text("Back") }
+                    }
+                }
+                LaunchedEffect(Unit) { delay(100); runCatching { focus.requestFocus() } }
+            }
+        }
     }
 
     @androidx.compose.runtime.Composable

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -85,11 +86,17 @@ class Nav {
     val grids = HashMap<String, LazyGridState>()
     val choice = HashMap<String, String>()
     var query by mutableStateOf("")
+    var pick by mutableStateOf<StreamRequest?>(null) // the details page for it lists this one's releases
 
     fun requester(key: String) = focus.getOrPut(key) { FocusRequester() }
     fun list(key: String) = lists.getOrPut(key) { LazyListState() }
     fun grid(key: String) = grids.getOrPut(key) { LazyGridState() }
     fun open(key: String, m: Meta) { returnKey = key; detail = m }
+}
+
+/** Set by the player when a stream couldn't open and "Choose another release" was pressed. */
+object ReleasePick {
+    var request by mutableStateOf<StreamRequest?>(null)
 }
 
 val LocalNav = staticCompositionLocalOf<Nav> { error("no nav") }
@@ -607,10 +614,16 @@ private fun Facts(m: Meta, d: Details?) {
 private fun MovieDetails(m: Meta, resumeTick: Int) {
     val play = LocalPlay.current
     val (d, _, _) = rememberLoadKeyed("movie:${m.tmdbId}:$resumeTick") { Api.details("movie", m.tmdbId) }
+    val nav = LocalNav.current
+    // Sent here by the player's "Choose another release": the list starts open, focus in it.
+    var picked by remember { mutableStateOf(false) }
     var showReleases by remember { mutableStateOf(false) }
+    LaunchedEffect(nav.pick) {
+        if (nav.pick?.let { it.type == "movie" && it.tmdbId == m.tmdbId } == true) { nav.pick = null; showReleases = true; picked = true }
+    }
     val playFocus = remember { FocusRequester() }
     BackHandler(enabled = showReleases) { showReleases = false; runCatching { playFocus.requestFocus() } }
-    LaunchedEffect(m.tmdbId) { delay(60); runCatching { playFocus.requestFocus() } }
+    LaunchedEffect(m.tmdbId) { delay(60); if (!picked) runCatching { playFocus.requestFocus() } }
     val req = StreamRequest("movie", m.tmdbId, label = m.title)
     val p = d?.progress?.takeIf { !it.watched && it.position > 30 }
 
@@ -628,7 +641,7 @@ private fun MovieDetails(m: Meta, resumeTick: Int) {
                 d?.trailer?.let { TrailerButton(it) }
             }
             if (d?.progress?.watched == true) Text("✓ Watched", color = Accent, modifier = Modifier.padding(top = 8.dp))
-            if (showReleases) ReleasesFor(req, Modifier.padding(top = 16.dp))
+            if (showReleases) ReleasesFor(req, Modifier.padding(top = 16.dp), autoFocus = picked)
         }
     }
 }
@@ -638,7 +651,9 @@ private fun ShowDetails(m: Meta, resumeTick: Int) {
     val nav = LocalNav.current
     val play = LocalPlay.current
     val (d, error, _) = rememberLoadKeyed("tv:${m.tmdbId}") { Api.details("tv", m.tmdbId) }
-    var season by remember { mutableStateOf(nav.choice["season:${m.tmdbId}"]?.toInt()) }
+    // Sent here by the player's "Choose another release": open that episode's releases.
+    val pickNow = nav.pick?.takeIf { it.type == "tv" && it.tmdbId == m.tmdbId && it.season != null && it.episode != null }
+    var season by remember { mutableStateOf(pickNow?.season ?: nav.choice["season:${m.tmdbId}"]?.toInt()) }
     val seasons = d?.seasons ?: emptyList()
     val current = season ?: seasons.firstOrNull()?.number
     val (eps, epError, _) = rememberLoadKeyed("season:${m.tmdbId}:$current:$resumeTick") {
@@ -648,15 +663,30 @@ private fun ShowDetails(m: Meta, resumeTick: Int) {
     var picking by remember { mutableStateOf<Episode?>(null) }
     BackHandler(enabled = picking != null) { picking = null }
     val firstEp = remember { FocusRequester() }
-    var focusedOnce by remember { mutableStateOf(false) }
-    LaunchedEffect(eps) {
+    var focusedOnce by remember { mutableStateOf(pickNow != null) }
+    var pending by remember { mutableStateOf<StreamRequest?>(null) }
+    LaunchedEffect(nav.pick) {
+        val p = nav.pick?.takeIf { it.type == "tv" && it.tmdbId == m.tmdbId && it.season != null && it.episode != null } ?: return@LaunchedEffect
+        nav.pick = null
+        season = p.season; focusedOnce = true; picking = null; pending = p
+    }
+    val listState = rememberLazyListState()
+    LaunchedEffect(eps, pending) {
+        val p = pending
+        if (p != null && eps != null && eps.isNotEmpty() && eps[0].season == p.season) {
+            pending = null
+            picking = eps.firstOrNull { it.episode == p.episode }
+            if (picking == null) focusedOnce = false
+        }
         if (!eps.isNullOrEmpty() && !focusedOnce) { delay(60); runCatching { firstEp.requestFocus() }; focusedOnce = true }
     }
+    // The release list is the last item: bring it on screen (a LazyColumn only builds what's visible).
+    LaunchedEffect(picking) { if (picking != null) { delay(30); listState.animateScrollToItem(listState.layoutInfo.totalItemsCount - 1) } }
     // First unwatched episode (or the one in progress) gets initial focus, like "next up".
     val nextUp = eps?.firstOrNull { it.progress?.let { p -> !p.watched && p.position > 30 } == true }
         ?: eps?.firstOrNull { it.progress?.watched != true } ?: eps?.firstOrNull()
 
-    LazyColumn(verticalArrangement = Arrangement.spacedBy(18.dp), contentPadding = PaddingValues(bottom = 48.dp)) {
+    LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(18.dp), contentPadding = PaddingValues(bottom = 48.dp)) {
         item {
             Row(horizontalArrangement = Arrangement.spacedBy(28.dp)) {
                 Poster(m, 150)
@@ -752,7 +782,7 @@ private fun ReleasesFor(req: StreamRequest, modifier: Modifier = Modifier, autoF
         Api.releases(req.type, req.tmdbId, req.season, req.episode)
     }
     val first = remember { FocusRequester() }
-    LaunchedEffect(rels) { if (autoFocus && !rels.isNullOrEmpty()) { delay(60); runCatching { first.requestFocus() } } }
+    LaunchedEffect(rels, autoFocus) { if (autoFocus && !rels.isNullOrEmpty()) { delay(60); runCatching { first.requestFocus() } } }
     Column(modifier) {
         when {
             rels == null && loading -> Text("Searching the indexer…", color = Muted)
