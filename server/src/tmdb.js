@@ -147,24 +147,12 @@ function need() {
   if (!config.tmdbKey) throw Object.assign(new Error('No TMDB key is set up yet. Add one on the server\'s setup page.'), { status: 503 });
 }
 
-// Concert films aren't a TMDB genre, but the players only know genres by id, so offer them as one.
-// The id is TMDB's "concert film" keyword (no real genre has it). The broader "concert" keyword is
-// left out, as is "rock concert": they bring in dramas such as Whiplash. Few people vote on
-// concerts, hence the lower minimum.
-const CONCERTS = {
-  id: 156205,
-  name: 'Concerts',
-  params: { with_genres: 10402, with_keywords: '156205|318730|304615', 'vote_count.gte': 10 }, // concert film, live concert, music concert
-};
-
-/** TMDB's genres for films or TV ({id, name}), plus Concerts for films; they hardly ever change. */
+/** TMDB's genres for films or TV ({id, name}); they hardly ever change. */
 export async function genres(type) {
   need();
   return fresh(`genres:${type}`, 24 * 3600_000, async () => {
     const r = await get(`/genre/${type}/list`);
-    const all = (r?.genres || []).map((g) => ({ id: g.id, name: g.name }));
-    if (type !== 'movie' || !all.length) return all;
-    return [...all, { id: CONCERTS.id, name: CONCERTS.name }].sort((a, b) => a.name.localeCompare(b.name));
+    return (r?.genres || []).map((g) => ({ id: g.id, name: g.name }));
   });
 }
 
@@ -212,8 +200,7 @@ export async function listPage(type, which, page = 1, year = '') {
       // A minimum vote count keeps out the unknowns that discover otherwise ranks high.
       const best = which === 'top_rated';
       params = { sort_by: best ? 'vote_average.desc' : 'popularity.desc', 'vote_count.gte': best ? 300 : 50, include_adult: 'false', page };
-      if (g && type === 'movie' && Number(g[1]) === CONCERTS.id) Object.assign(params, CONCERTS.params);
-      else if (g) params.with_genres = g[1];
+      if (g) params.with_genres = g[1];
       if (range) {
         const field = type === 'movie' ? 'primary_release_date' : 'first_air_date';
         params[`${field}.gte`] = range[0];
