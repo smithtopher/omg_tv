@@ -192,6 +192,9 @@ server: Apple VideoToolbox, NVIDIA NVENC, Intel Quick Sync, AMD AMF, VA-API, or 
 - **Server** on the setup page charts the computer's CPU, memory, swap and free disk over the last
   hour, day or week, next to WTFlicks' own share. One sample a minute goes to `metrics.jsonl` in the
   settings folder (about 1 MB for the 7 days kept), so the history survives restarts and crashes.
+  On Linux it also charts network use and totals the data in and out per month (`traffic.json`),
+  from the system's own counters for the internet connection: everything on the computer, not just
+  WTFlicks.
 - **Phone notifications** (setup page, optional) through [ntfy](https://ntfy.sh), a free app for
   Android and iPhone with no account: subscribe to the topic shown on the setup page. Each can be
   switched on or off: someone asks for access, someone starts watching, the server starts or

@@ -1,4 +1,4 @@
-// A week of this computer's CPU, memory, swap and disk use, for the charts on the setup page.
+// A week of this computer's CPU, memory, swap, disk and network use, for the charts on the setup page.
 //
 // One sample a minute, appended as a JSON array to metrics.jsonl in the data folder (~1 MB for
 // 7 days), so the history survives a restart or a crash, which is when it's most wanted. Nothing
@@ -11,14 +11,16 @@ import * as hls from './transcode.js';
 import * as nntp from './nntp.js';
 import { playingCount } from './activity.js';
 import * as notify from './notify.js';
+import * as traffic from './traffic.js';
 
 const FILE = path.join(config.dataDir, 'metrics.jsonl');
 const EVERY_MS = 60_000;
 const KEEP_MS = 7 * 24 * 3600_000;
 const POINTS = 720; // most points sent for one chart; longer ranges are bucketed down to this
 
-// Columns of one line, in order. `start` is 1 on the first sample after the server started.
-export const COLUMNS = ['t', 'cpu', 'serverCpu', 'memUsed', 'serverMem', 'swapUsed', 'diskFree', 'playing', 'conversions', 'usenet', 'start'];
+// Columns of one line, in order. `start` is 1 on the first sample after the server started. New ones
+// go at the end: lines written by older versions are shorter. netIn/netOut are bits/s.
+export const COLUMNS = ['t', 'cpu', 'serverCpu', 'memUsed', 'serverMem', 'swapUsed', 'diskFree', 'playing', 'conversions', 'usenet', 'start', 'netIn', 'netOut'];
 
 /** Memory and swap in bytes. Linux: from /proc/meminfo (MemAvailable counts reclaimable cache as free). */
 function memory() {
@@ -66,8 +68,9 @@ function sample() {
 
   const mem = memory();
   const disk = hls.diskSpace();
+  const net = traffic.sample();
   const row = [Date.now(), pct(sys), pct(server), mem.used, process.memoryUsage().rss, mem.swapUsed,
-    disk ? disk.free : null, playingCount(), hls.count(), nntp.poolStats().open, first ? 1 : 0];
+    disk ? disk.free : null, playingCount(), hls.count(), nntp.poolStats().open, first ? 1 : 0, net?.[0] ?? null, net?.[1] ?? null];
   first = false;
   notify.check(mem, disk);
   fs.appendFile(FILE, JSON.stringify(row) + '\n', () => {});
@@ -126,6 +129,7 @@ export function series(hours) {
     rows: out,
     every: EVERY_MS * per,
     totals: { cpus: os.cpus().length, mem: mem.total, swap: mem.swapTotal, disk: disk?.total ?? null },
+    traffic: traffic.totals(),
     now: Date.now(),
   };
 }

@@ -122,9 +122,10 @@
 
     <section id="srvBox">
       <h2>Server</h2>
-      <p class="muted" style="margin:0">This computer's CPU, memory and disk, sampled once a minute and kept for 7 days. Longer ranges show the peak of each stretch. Dashed lines: the server started.</p>
+      <p class="muted" style="margin:0">This computer's CPU, memory, disk and network, sampled once a minute and kept for 7 days. Longer ranges show the peak of each stretch. Dashed lines: the server started.</p>
       <div class="rng" id="rng"><button data-h="1">1 h</button><button data-h="24">24 h</button><button data-h="168">7 days</button></div>
       <div class="charts" id="charts"></div>
+      <p class="muted hide" id="traffic" style="margin-bottom:0"></p>
       <p class="muted hide" id="chartsEmpty">No samples yet: the first one is taken a minute after the server starts.</p>
     </section>
 
@@ -698,6 +699,10 @@ const C1 = '#e8771a', C2 = '#3b8fe0'; // checked for colour-blind separation on 
 const pctFmt = (v) => (v == null ? '—' : (v < 10 ? v.toFixed(1) : Math.round(v)) + '%');
 const memFmt = (b) => (b == null ? '—' : b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : Math.round(b / 1e6) + ' MB');
 const axFmt = (b) => (!b ? '0' : b >= 100e9 ? Math.round(b / 1e9) + ' GB' : b >= 1e9 ? (b / 1e9).toFixed(1) + ' GB' : Math.round(b / 1e6) + ' MB');
+const rateFmt = (v) => (v == null ? '—' : v >= 1e6 ? (v / 1e6).toFixed(1) + ' Mbit/s' : Math.round(v / 1e3) + ' kbit/s');
+const totFmt = (b) => (b >= 1e12 ? (b / 1e12).toFixed(2) + ' TB' : fmtBytes(b));
+/** The next 1, 2 or 5 × 10ⁿ up, for a chart without a natural maximum. */
+const niceMax = (v) => { const p = 10 ** Math.floor(Math.log10(v)); return p * [1, 2, 5, 10].find((k) => k * p >= v); };
 let M = null, hoverI = null;
 let hours = Number(localStorage.getItem('wtflicks.chartHours')) || 24;
 const SVGNS = 'http://www.w3.org/2000/svg';
@@ -714,6 +719,10 @@ function chartDefs() {
   if (t.swap) defs.push({ title: 'Swap', max: t.swap, fmt: memFmt, series: [{ col: 'swapUsed', label: 'Used', color: C1, area: true }], note: `of ${memFmt(t.swap)}` });
   if (t.disk) defs.push({ title: 'Disk free', max: t.disk, fmt: memFmt, series: [{ col: 'diskFree', label: 'Free', color: C1, area: true }], note: `of ${memFmt(t.disk)}`,
     ref: { v: 2 * 1024 ** 3, label: 'conversions stop' } });
+  const [ci, co] = [M.columns.indexOf('netIn'), M.columns.indexOf('netOut')];
+  const peak = M.rows.reduce((m, r) => Math.max(m, r[ci] ?? -1, r[co] ?? -1), -1);
+  if (peak >= 0) defs.push({ title: 'Network', max: niceMax(Math.max(peak, 1e6)), fmt: rateFmt, ax: (v) => (v ? +(v / 1e6).toFixed(1) + ' Mb/s' : '0'), note: 'in',
+    series: [{ col: 'netIn', label: 'In', color: C1, area: true }, { col: 'netOut', label: 'Out', color: C2 }] });
   return defs;
 }
 
@@ -751,7 +760,7 @@ function renderCharts() {
     // grid + y labels
     for (const f of [0, 0.5, 1]) {
       svg.append(svgEl('line', { x1: L, x2: W - R, y1: y(f * d.max), y2: y(f * d.max), stroke: '#2d2438', 'stroke-width': 1 }));
-      const lab = svgEl('text', { x: L - 6, y: y(f * d.max) + 3, 'text-anchor': 'end' }); lab.textContent = d.max === 100 ? Math.round(f * 100) + '%' : axFmt(f * d.max); svg.append(lab);
+      const lab = svgEl('text', { x: L - 6, y: y(f * d.max) + 3, 'text-anchor': 'end' }); lab.textContent = d.ax ? d.ax(f * d.max) : d.max === 100 ? Math.round(f * 100) + '%' : axFmt(f * d.max); svg.append(lab);
     }
     // x labels
     const nx = W < 480 ? 2 : 3;
@@ -838,8 +847,19 @@ function showHover(i, owner) {
   }
 }
 
+function renderTraffic() {
+  const t = M.traffic;
+  $('traffic').classList.toggle('hide', !t);
+  if (!t) return;
+  const both = ([i, o]) => `${totFmt(i)} in, ${totFmt(o)} out`;
+  $('traffic').textContent = `Data used by this computer, everything included: ${both(t.thisMonth)} this month`
+    + (t.lastMonth ? ` · ${both(t.lastMonth)} last month` : '')
+    + ` · ${both(t.total)} since ${new Date(t.since).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' })}.`;
+}
+
 async function loadMetrics() {
   M = await api('metrics?hours=' + hours);
+  renderTraffic();
   for (const b of $('rng').children) b.classList.toggle('on', Number(b.dataset.h) === hours);
   renderCharts();
 }
