@@ -33,6 +33,7 @@ import coil.compose.AsyncImage
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.foundation.layout.Arrangement
@@ -150,7 +151,9 @@ fun App(resumeTick: Int, onPlay: (Media) -> Unit) {
     }
     val backdrop = remember { mutableStateOf<String?>(null) }
     // Tabs switch on focus (Plex-style), but only when the user is actually moving along the tab row.
-    // Otherwise a screen change that drops focus onto a tab would hijack the selection.
+    // Otherwise a screen change that drops focus onto a tab would hijack the selection: only Left/Right
+    // pressed on the row itself counts (moving along the filters and quickly pressing OK jumped to Home).
+    var onTabs by remember { mutableStateOf(false) }
     var lastHorizontalKey by remember { mutableLongStateOf(0L) }
     fun userMovingAlongTabs() = SystemClock.uptimeMillis() - lastHorizontalKey < 500
 
@@ -167,13 +170,13 @@ fun App(resumeTick: Int, onPlay: (Media) -> Unit) {
     Column(
         Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 24.dp).onPreviewKeyEvent {
             val code = it.nativeKeyEvent.keyCode
-            if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) lastHorizontalKey = SystemClock.uptimeMillis()
+            if (code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_RIGHT) lastHorizontalKey = if (onTabs) SystemClock.uptimeMillis() else 0L
             false
         },
     ) {
         // Search's keyboard sits on the right; without this, Down from a tab would land on a poster.
         val tabDown = Modifier.focusProperties { if (TABS[tab] == "Search" && nav.detail == null) down = nav.requester(SEARCH_KEYBOARD) }
-        TabRow(selectedTabIndex = tab, modifier = Modifier.padding(bottom = 16.dp)) {
+        TabRow(selectedTabIndex = tab, modifier = Modifier.padding(bottom = 16.dp).onFocusChanged { onTabs = it.hasFocus }) {
             TABS.forEachIndexed { i, label ->
                 Tab(selected = tab == i, modifier = tabDown.then(if (tab == i) Modifier.focusRequester(tabFocus) else Modifier), onFocus = { if (userMovingAlongTabs() && tab != i) { tab = i; show = null; nav.detail = null; nav.returnKey = null } }, onClick = { tab = i; show = null; nav.detail = null; nav.returnKey = null }) {
                     Text(label, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium)

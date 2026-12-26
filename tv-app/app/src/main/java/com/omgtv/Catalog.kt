@@ -61,6 +61,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.tv.material3.Button
+import androidx.tv.material3.OutlinedButtonDefaults
+import androidx.tv.material3.ButtonDefaults
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Surface
 import androidx.tv.material3.ExperimentalTvMaterial3Api
@@ -374,16 +376,19 @@ fun CatalogScreen(type: String) {
     val loading = paged == null && busy
     val options = if (type == "movie") MOVIE_LISTS else TV_LISTS
     val genres = rememberCached("genres:$type") { Api.catalogGenres(type) }.first.orEmpty()
-    // Picking swaps the chip from outlined to filled, which drops focus (it ended up on the tab bar,
-    // losing your place in the genre row): put it back on the chip just picked.
+    // One button that changes its looks when picked: swapping an outlined one for a filled one dropped
+    // focus onto the tab bar. The grid is new too, so still make sure focus is on the chip just picked.
     val picked = remember { FocusRequester() }
     val pickedYear = remember { FocusRequester() }
     var refocus by remember { mutableStateOf<FocusRequester?>(null) }
     LaunchedEffect(which, year) { refocus?.let { delay(50); runCatching { it.requestFocus() }; refocus = null } }
     @Composable fun Chip(on: Boolean, label: String, modifier: Modifier, requester: FocusRequester, pick: () -> Unit) {
         val click = { if (!on) { pick(); refocus = requester } }
-        if (on) Button(onClick = click, modifier = modifier.focusRequester(requester)) { Text(label) }
-        else OutlinedButton(onClick = click, modifier = modifier) { Text(label) }
+        OutlinedButton(
+            onClick = click, modifier = if (on) modifier.focusRequester(requester) else modifier,
+            colors = if (on) ButtonDefaults.colors() else OutlinedButtonDefaults.colors(),
+            border = if (on) ButtonDefaults.border() else OutlinedButtonDefaults.border(),
+        ) { Text(label) }
     }
     @Composable fun Chip(k: String, label: String, modifier: Modifier = Modifier) =
         Chip(which == k, label, modifier, picked) { which = k; nav.choice[type] = k }
