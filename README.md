@@ -96,6 +96,15 @@ wrong codes, or delete them (their devices are unpaired, and they'd have to ask 
 - The old shared pairing code is gone (since 0.8.11). Devices paired with it were unpaired; TV apps
   older than 0.8 must be updated, then sign in with an email and code.
 
+## Unplayable releases
+
+When a release can't be opened, the server remembers it for everyone: Play skips it straight away and
+it's left out of the release lists. That covers posts whose articles are gone from your Usenet
+provider (tried again after a day, then every 30 days), archives the server can't read (tried again
+after each server update) and season packs without the episode asked for. A login or network problem
+never counts. With SABnzbd set up, archives only the server can't read stay in the list, as SABnzbd can
+unpack them. See and allow them again under **Unplayable releases** on the setup page.
+
 ## Watch on a computer
 
 Open `http://<server address>:32500/watch` in any browser (Chrome, Edge, Firefox, Safari) on the same

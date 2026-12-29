@@ -150,6 +150,16 @@
       <div class="actions"><button class="primary" id="maintBtn">Start maintenance</button><span class="msg" id="maintOut"></span></div>
     </section>
 
+    <section id="badBox">
+      <h2>Unplayable releases <span class="pill hide" id="badPill"></span></h2>
+      <p class="muted">Releases that couldn't be opened are left out for everyone, so Play goes straight to the next one. Those whose articles are gone from your Usenet provider are tried again after a day, then every 30 days; those in a format the server can't read, after each server update.</p>
+      <details>
+        <summary>Show them</summary>
+        <table class="devices"><tbody id="badList"></tbody></table>
+        <div class="actions"><button id="badClear">Allow all again</button><span class="msg" id="badMsg"></span></div>
+      </details>
+    </section>
+
     <section id="notifyBox">
       <h2>Phone notifications <span class="opt">optional</span></h2>
       <p class="lead">Get a notification on your phone when something happens on this server. It uses <a href="https://ntfy.sh" target="_blank" rel="noopener">ntfy</a>, a free app for Android and iPhone with no account needed: install it, tap <b>+</b>, and subscribe to the topic below.</p>
@@ -455,6 +465,7 @@ async function loadStatus() {
   showMaintenance(st.maintenance);
   loadDevices().catch(() => {});
   loadPeople().catch(() => {});
+  loadBad().catch(() => {});
   $('url').textContent = st.urls[0] || `http://localhost:${st.port}`;
   $('watchUrl').textContent = `${location.origin}/watch`;
   $('regLink').href = $('regLink').textContent = `${location.origin}/register`;
@@ -594,6 +605,26 @@ const btn = (label, fn, primary) => {
   return b;
 };
 const act = (a, what, opts) => api(`accounts/${a.id}${what ? '/' + what : ''}`, { method: 'POST', ...opts }).then(() => say('peopleMsg', ''));
+
+const BAD = { gone: 'articles gone', format: 'can\'t be read', episode: 'episode not in the pack' };
+async function loadBad(r) {
+  const { total, items } = r || await api('bad-releases');
+  $('badPill').textContent = total;
+  $('badPill').classList.toggle('hide', !total);
+  $('badClear').classList.toggle('hide', !total);
+  $('badList').replaceChildren(...items.map((b) => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `<td style="overflow-wrap:anywhere"><b>${esc(b.release)}</b><div class="sub">${esc(b.reason)}</div></td><td class="muted">${esc(BAD[b.code])}<div class="sub">${esc(ago(b.at))}, on ${esc(b.indexer || 'an indexer')}</div></td><td></td>`;
+    tr.lastChild.append(btn('Allow again', async () => loadBad(await api('bad-releases/allow', { method: 'POST', body: { key: b.key } }))));
+    return tr;
+  }));
+  if (total > items.length) $('badList').insertAdjacentHTML('beforeend', `<tr><td class="muted" colspan="3">and ${total - items.length} older</td></tr>`);
+  if (!total) $('badList').innerHTML = '<tr><td class="muted">None at the moment.</td></tr>';
+}
+$('badClear').onclick = (e) => busy(e.target, async () => {
+  if (!confirm('Allow all of these again? Play will try them again, which can make starting slower.')) return;
+  try { await loadBad(await api('bad-releases', { method: 'DELETE' })); say('badMsg', 'Done', true); } catch (err) { say('badMsg', err.message, false); }
+});
 
 async function loadPeople() {
   const { accounts } = await api('accounts');

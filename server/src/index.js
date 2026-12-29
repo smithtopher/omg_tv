@@ -17,6 +17,7 @@ import * as progress from './progress.js';
 import * as recent from './recent.js';
 import * as watchlist from './watchlist.js';
 import * as releases from './releases.js';
+import * as bad from './badreleases.js';
 import { clientIp } from './net.js';
 import * as activity from './activity.js';
 import * as geoip from './geoip.js';
@@ -329,14 +330,19 @@ route('GET', '/api/catalog/tv/(\\d+)/season/(\\d+)', async ({ m, req }) => {
   return { episodes: eps.map((e) => ({ ...e, ...withProgress(req, 'tv', tmdbId, { season: e.season, episode: e.episode }) })) };
 });
 
-// Release choices for a title (for the "pick a release" list on the TV).
+// Release choices for a title (for the "pick a release" list on the TV), without those known not to
+// play. SABnzbd can still use some of them (it unpacks compressed archives), so with SABnzbd set up
+// only those whose articles are gone are left out.
 route('GET', '/api/catalog/(movie|tv)/(\\d+)/releases', async ({ m, q }) => {
   const d = await tmdb.details(m[1], Number(m[2]));
   const caps = parseCaps(q);
-  const items = m[1] === 'tv'
-    ? await releases.forEpisode(d, Number(q.get('season')), Number(q.get('episode')), caps)
-    : await releases.forMovie(d, caps);
-  return { items };
+  const title = { type: m[1], tmdbId: d.tmdbId, season: Number(q.get('season')), episode: Number(q.get('episode')) };
+  const all = m[1] === 'tv' ? await releases.forEpisode(d, title.season, title.episode, caps) : await releases.forMovie(d, caps);
+  const items = all.filter((r) => {
+    const b = bad.get(r.id, title);
+    return !b || (sab.enabled() && b.code !== 'gone');
+  });
+  return { items, hidden: all.length - items.length };
 });
 
 function titleFrom(body) {

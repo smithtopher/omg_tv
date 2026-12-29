@@ -241,6 +241,8 @@ async function withConn(fn) {
 }
 
 export class MissingArticle extends Error {}
+/** The article is there, but isn't in the format video is posted in. */
+export class NotYenc extends Error {}
 
 const wrap = (id) => (id.startsWith('<') ? id : `<${id}>`);
 
@@ -252,10 +254,12 @@ export async function body(messageId) {
   return yDecode(r.data);
 }
 
-/** Does the article exist? (cheap: no body transferred) */
+/** Does the article exist? (cheap: no body transferred) Throws unless the provider says yes or no. */
 export async function stat(messageId) {
   const r = await withConn((c) => c.cmd(`STAT ${wrap(messageId)}`));
-  return r.line.startsWith('223');
+  if (r.line.startsWith('223')) return true;
+  if (r.line.startsWith('430') || r.line.startsWith('423')) return false;
+  throw new Error(`NNTP STAT: ${r.line}`);
 }
 
 export function closeAll() {
@@ -325,7 +329,7 @@ export function yDecode(raw) {
     }
     i = eol + 1;
   }
-  if (!ybegin) throw new Error('article is not yEnc');
+  if (!ybegin) throw new NotYenc('article is not yEnc');
   const total = Number(ybegin.size);
   const begin = ypart ? Number(ypart.begin) - 1 : 0;
   const end = ypart ? Number(ypart.end) : total;

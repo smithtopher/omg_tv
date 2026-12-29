@@ -7,6 +7,7 @@ import * as nzb from './newznab.js';
 import * as ns from './nzbstream.js';
 import * as tmdb from './tmdb.js';
 import * as releases from './releases.js';
+import * as bad from './badreleases.js';
 import path from 'node:path';
 import * as progress from './progress.js';
 import { JsonStore } from './store.js';
@@ -69,10 +70,25 @@ function internalUrl(id, container) {
   return `http://127.0.0.1:${config.port}/media/${id}/file.${container}?token=${encodeURIComponent(config.accessToken)}`;
 }
 
-/** Open one specific release for streaming. `title` = { type, tmdbId, season?, episode? }. */
+/**
+ * Open one specific release for streaming. `title` = { type, tmdbId, season?, episode? }. Whether it
+ * can be played is remembered for everyone (badreleases.js); one known not to is still tried here.
+ */
 export async function prepare(releaseId, title) {
   const rel = nzb.getRelease(releaseId);
   if (!rel) throw Object.assign(new Error('Unknown release; open the title again'), { status: 404 });
+  try {
+    const item = await openRelease(rel, title);
+    bad.worked(rel.id, title);
+    return item;
+  } catch (e) {
+    const kept = bad.record(rel, title, e);
+    console.warn(`[stream] can't open ${rel.title}: ${e.message}${kept ? ` (${e.code}: remembered)` : ''}`);
+    throw e;
+  }
+}
+
+async function openRelease(rel, title) {
   const t0 = Date.now();
   const xml = await fetchNzb(rel);
   const opened = await ns.open(xml, { season: title.season, episode: title.episode });
@@ -146,31 +162,49 @@ function releaseList(title, caps, d) {
   return list;
 }
 
+function forgetList(title) {
+  for (const k of warmed.keys()) if (k.startsWith(`${titleKey(title)}|`)) warmed.delete(k);
+}
+
 /** Look up a title's releases and fetch the best one's NZB now, for a quick start later. */
 export async function warm(title, caps) {
   const d = await tmdb.details(title.type, title.tmdbId);
   const list = await releaseList(title, caps, d);
-  const rel = list[0] && nzb.getRelease(list[0].id);
+  const best = list.find((r) => !bad.get(r.id, title));
+  const rel = best && nzb.getRelease(best.id);
   if (rel) await fetchNzb(rel).catch(() => {});
   console.log(`[stream] warmed ${titleKey(title)}: ${list.length} releases`);
 }
 
+const AUTO_TRIES = 15; // each one costs a download at the indexer
+const AUTO_MS = 30_000;
+const AUTO_TROUBLE = 3; // failures in a row that weren't the release's fault: trying more won't help
+
 /** Find releases for a title and open the best one that can actually be streamed. */
-export async function auto(title, caps, { maxTries = 6 } = {}) {
+export async function auto(title, caps) {
   const d = await tmdb.details(title.type, title.tmdbId);
-  const list = await releaseList(title, caps, d);
-  if (!list.length) throw Object.assign(new Error('No releases found on the indexer'), { status: 404 });
+  const all = await releaseList(title, caps, d);
+  if (!all.length) throw Object.assign(new Error('No releases found on the indexer'), { status: 404 });
+  const list = all.filter((r) => !bad.get(r.id, title));
+  if (!list.length) throw Object.assign(new Error(`No playable release: ${all.length === 1 ? 'the only one' : `all ${all.length}`} on the indexer failed before. Try again another day.`), { status: 422 });
   const tried = [];
-  for (const r of list.slice(0, maxTries)) {
+  const until = Date.now() + AUTO_MS;
+  let trouble = 0;
+  for (const r of list.slice(0, AUTO_TRIES)) {
+    if (tried.length && Date.now() > until) break;
     try {
       const item = await prepare(r.id, title);
       return { item, tried };
     } catch (e) {
-      console.warn(`[stream] skip ${r.title}: ${e.message}`);
       tried.push({ title: r.title, reason: e.message });
+      trouble = e instanceof ns.NotStreamable ? 0 : trouble + 1;
+      if (trouble >= AUTO_TROUBLE) throw e;
+      // Search again next time: another copy of this post may have been left out as a duplicate.
+      if (!trouble) forgetList(title);
     }
   }
-  const err = Object.assign(new Error(`None of the top ${tried.length} releases can be streamed (${tried[0]?.reason || 'unknown'}). Try downloading instead.`), { status: 422 });
+  const more = list.length - tried.length;
+  const err = Object.assign(new Error(`None of the top ${tried.length} releases can be streamed (${tried[0]?.reason || 'unknown'}). ${more ? `Press Play again to try the other ${more}.` : 'Try again another day.'}`), { status: 422 });
   err.tried = tried;
   throw err;
 }

@@ -3,6 +3,7 @@ import { XMLParser } from 'fast-xml-parser';
 import { config } from './config.js';
 import { parseRelease, displayName } from './release.js';
 import * as tmdb from './tmdb.js';
+import * as bad from './badreleases.js';
 
 // Newznab standard category ids
 export const CATEGORIES = {
@@ -145,7 +146,9 @@ async function callAll(build, opts) {
   for (const r of ok) {
     const k = `${r.title.toLowerCase()}|${Math.round(r.size / 1e6)}`;
     const prev = seen.get(k);
-    if (!prev || (r.grabs || 0) > (prev.grabs || 0)) seen.set(k, r);
+    // A copy known not to play never hides one that might.
+    const better = prev && (!!bad.get(r.id) !== !!bad.get(prev.id) ? !!bad.get(prev.id) : (r.grabs || 0) > (prev.grabs || 0));
+    if (!prev || better) seen.set(k, r);
   }
   return [...seen.values()].sort((a, b) => String(b.pubDate).localeCompare(String(a.pubDate)));
 }

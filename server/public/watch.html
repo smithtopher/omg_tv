@@ -763,8 +763,8 @@ function closeTrailer() {
 function releaseList(type, tmdbId, ep, label) {
   const box = h('div', { class: 'rels' }, h('div', { class: 'spin', style: 'margin:14px auto' }));
   const q = ep ? `&season=${ep.season}&episode=${ep.episode}` : '';
-  api('GET', `/api/catalog/${type}/${tmdbId}/releases?${CAPS}${q}`, null, { timeout: 90000 }).then(({ items }) => {
-    if (!items.length) return box.replaceChildren(h('p', { class: 'muted' }, 'No releases found on your indexers.'));
+  api('GET', `/api/catalog/${type}/${tmdbId}/releases?${CAPS}${q}`, null, { timeout: 90000 }).then(({ items, hidden }) => {
+    if (!items.length) return box.replaceChildren(h('p', { class: 'muted' }, hidden ? `None of the ${hidden} releases found can be played.` : 'No releases found on your indexers.'));
     box.replaceChildren(...items.slice(0, 40).map((r) => h('div', { class: 'rel' },
       h('div', {}, h('div', { class: 'n' }, r.title), h('div', { class: 'i' },
         [fmtSize(r.size), r.indexer, r.grabs != null ? `${r.grabs} grabs` : null, r.pack ? 'season pack' : null, r.pubDate ? r.pubDate.slice(0, 10) : null].filter(Boolean).join(' · '))),

@@ -29,6 +29,7 @@ import * as accounts from './accounts.js';
 import * as relay from './relay.js';
 import * as passwords from './passwordmap.js';
 import * as notify from './notify.js';
+import * as badReleases from './badreleases.js';
 
 /* global __ADMIN_HTML__, __WATCH_HTML__, __REGISTER_HTML__, __HLS_JS__ */
 // Packaged builds embed these at build time; from source they're read from disk.
@@ -489,6 +490,9 @@ export async function handle(req, res, url) {
       return json(res, 200, metrics.series(hours)), true;
     }
     if (route === 'history' && req.method === 'DELETE') { activity.clearHistory(); return json(res, 200, { ok: true }), true; }
+    if (route === 'bad-releases' && req.method === 'GET') return json(res, 200, badReleases.list()), true;
+    if (route === 'bad-releases/allow' && req.method === 'POST') { badReleases.allow(String((await body(req)).key || '')); return json(res, 200, badReleases.list()), true; }
+    if (route === 'bad-releases' && req.method === 'DELETE') { badReleases.clear(); return json(res, 200, badReleases.list()), true; }
     if (route === 'logs' && req.method === 'GET') return json(res, 200, { lines: recent() }), true;
     if (route === 'import-sab' && req.method === 'POST') {
       const found = readSabnzbd();

@@ -13,7 +13,17 @@ import * as nntp from './nntp.js';
 const parser = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: '' });
 const arr = (x) => (x == null ? [] : Array.isArray(x) ? x : [x]);
 
-export class NotStreamable extends Error {}
+/**
+ * This release can't be streamed, whoever asks and however often: `code` says why, and
+ * badreleases.js remembers it. Problems that may pass (login, network) are thrown as they are, never
+ * as this.
+ */
+export class NotStreamable extends Error {
+  constructor(message, code = 'format') {
+    super(message);
+    this.code = code; // format, gone (articles missing at the provider) or episode (not in this pack)
+  }
+}
 
 const VIDEO_EXT = /\.(mkv|mp4|m4v|avi|ts|m2ts|mov|webm|wmv|mpg)$/i;
 const JUNK_EXT = /\.(par2|nfo|sfv|srr|nzb|jpg|jpeg|png|txt|url|exe|srt|sub|idx)$/i;
@@ -422,9 +432,11 @@ async function healthCheck(files) {
   const all = files.flatMap((f) => f.segments);
   const step = Math.max(1, Math.floor(all.length / 40));
   const sample = all.filter((_, i) => i % step === 0 || i === all.length - 1);
-  const ok = await Promise.all(sample.map((s) => nntp.stat(s.id).catch(() => false)));
-  const missing = ok.filter((x) => !x).length;
-  return { checked: sample.length, missing };
+  // Only a plain "no such article" counts as missing, not a connection that failed.
+  let error = null;
+  const ok = (await Promise.all(sample.map((s) => nntp.stat(s.id).catch((e) => { error = e; return null; })))).filter((x) => x !== null);
+  if (ok.length < sample.length / 2) throw error;
+  return { checked: ok.length, missing: ok.filter((x) => !x).length };
 }
 
 /**
@@ -439,7 +451,7 @@ export async function open(xml, want = {}) {
     const hit = sets.filter((s) => re.test(s.key) || s.files.some((f) => re.test(f.name)));
     if (hit.length) sets = hit;
     else if (sets.filter((s) => s.bytes > sets[0].bytes * 0.3).length > 1) {
-      throw new NotStreamable(`couldn't find S${want.season}E${want.episode} in this pack`);
+      throw new NotStreamable(`couldn't find S${want.season}E${want.episode} in this pack`, 'episode');
     }
   }
   const set = sets[0];
@@ -448,7 +460,12 @@ export async function open(xml, want = {}) {
   // First part of every file: sizes for all, archive headers for RAR volumes, and a way to spot
   // obfuscated par2 files (no usable name) so we can drop them.
   let firsts = await Promise.all(set.files.map((f) => fetchPart(f.segments[0].id).catch((e) => e)));
-  if (firsts[0] instanceof Error) throw new NotStreamable(`first article is missing: ${firsts[0].message}`);
+  // Not the release's fault (login, network): say so, rather than calling the articles missing.
+  const trouble = firsts.find((x) => x instanceof Error && !(x instanceof nntp.MissingArticle) && !(x instanceof nntp.NotYenc));
+  if (trouble) throw trouble;
+  if (firsts[0] instanceof nntp.MissingArticle) throw new NotStreamable(`first article is missing: ${firsts[0].message}`, 'gone');
+  if (firsts[0] instanceof Error) throw new NotStreamable(`unsupported post: ${firsts[0].message}`);
+  const lost = set.files.filter((_, i) => firsts[i] instanceof nntp.MissingArticle);
   const keep = set.files.map((_, i) => !(firsts[i] instanceof Error) && sniff(firsts[i].data) !== 'par2');
   set.files = set.files.filter((_, i) => keep[i]);
   firsts = firsts.filter((_, i) => keep[i]);
@@ -456,7 +473,15 @@ export async function open(xml, want = {}) {
 
   const health = await healthCheck(set.files);
   if (health.missing > Math.max(1, health.checked * 0.05)) {
-    throw new NotStreamable(`${health.missing}/${health.checked} sampled articles are gone from the server`);
+    throw new NotStreamable(`${health.missing}/${health.checked} sampled articles are gone from the server`, 'gone');
+  }
+
+  // An obfuscated set can include a small file (.nfo, .sfv) we can't tell by its name. RAR5 volumes
+  // are numbered and must add up to the whole video, so there anything else can be left out.
+  if (set.key === '(unnamed)' && firsts.some((x) => sniff(x.data) === 'rar5')) {
+    const rar = firsts.map((x) => sniff(x.data) === 'rar5');
+    set.files = set.files.filter((_, i) => rar[i]);
+    firsts = firsts.filter((_, i) => rar[i]);
   }
 
   let posted = set.files.map((f, i) => new PostedFile(f, firsts[i]));
@@ -499,7 +524,9 @@ export async function open(xml, want = {}) {
     source = first.enc ? new Decrypted(new Concat(parts), first.enc.key, first.enc.iv, unpacked) : new Concat(parts);
     const stored = parts.reduce((n, x) => n + x.size, 0);
     if (first.enc ? stored - unpacked < 0 || stored - unpacked >= 16 : stored !== unpacked) {
-      throw new NotStreamable(`RAR volumes don't add up (${stored} of ${unpacked} bytes); set may be incomplete`);
+      const sums = `${stored} of ${unpacked} bytes`;
+      if (lost.length) throw new NotStreamable(`${lost.length} of ${vols.length + lost.length} RAR volumes can't be read, their first article is missing (${sums})`, 'gone');
+      throw new NotStreamable(`RAR volumes don't add up (${sums}); set may be incomplete`);
     }
     name = picked;
     const head = await readBytes(source, 0, 512);
