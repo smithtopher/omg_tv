@@ -1,0 +1,18 @@
+#!/bin/sh
+# Pushing a version tag (vX.Y.Z) publishes a release, and that doesn't wait for GitHub's macOS tests.
+# So on a Mac, first build and start the macOS servers of the tagged commit here; a failure stops
+# the push. Other pushes aren't affected.
+#
+# Switch on once per clone:  git config core.hooksPath .githooks
+# Skip it for one push:      git push --no-verify ...
+[ "$(uname)" = Darwin ] || exit 0
+root=$(git rev-parse --show-toplevel) || exit 1
+while read -r ref sha _ _; do
+  case "$ref" in refs/tags/v[0-9]*) ;; *) continue ;; esac
+  case "$sha" in *[!0]*) ;; *) continue ;; esac # all zeros: deleting the tag
+  "$root/server/build/test-mac.sh" "$sha" "${ref#refs/tags/v}" </dev/null || {
+    echo "Not pushed: the macOS servers of ${ref#refs/tags/} failed their test (skip with --no-verify)." >&2
+    exit 1
+  }
+done
+exit 0
