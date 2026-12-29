@@ -1,5 +1,5 @@
 # Builds the server for every platform and the signed Fire TV app, tests them, and publishes a
-# GitHub release. Runs when you push a version tag:
+# GitHub release (without waiting for the macOS tests). Runs when you push a version tag:
 #
 #   git tag v0.8.30 && git push origin v0.8.30
 #
@@ -24,23 +24,9 @@ env:
   NODE_VERSION: '22'
 
 jobs:
-  server-mac:
-    name: Server (macOS)
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with: { node-version: '${{ env.NODE_VERSION }}', cache: npm, cache-dependency-path: server/package-lock.json }
-      - run: npm ci
-        working-directory: server
-      - name: Build macOS binaries (signed ad hoc)
-        working-directory: server
-        run: VERSION="${GITHUB_REF_NAME#v}" node build/build.mjs macos-arm64 macos-x64
-      - uses: actions/upload-artifact@v4
-        with: { name: server-mac, path: 'server/dist/wtflicks-*', if-no-files-found: error }
-
-  server-other:
-    name: Server (Linux, Windows)
+  # Every server is built on Linux, the macOS ones too: GitHub's macOS runners often never start.
+  server:
+    name: Server (all platforms)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -48,28 +34,33 @@ jobs:
         with: { node-version: '${{ env.NODE_VERSION }}', cache: npm, cache-dependency-path: server/package-lock.json }
       - run: npm ci
         working-directory: server
-      - name: Build Linux and Windows binaries
+      - name: Get rcodesign (signs the macOS binaries, ad hoc)
+        run: |
+          N=apple-codesign-0.29.0-x86_64-unknown-linux-musl
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/rcodesign.tar.gz" "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F0.29.0/$N.tar.gz"
+          echo "dbe85cedd8ee4217b64e9a0e4c2aef92ab8bcaaa41f20bde99781ff02e600002  $RUNNER_TEMP/rcodesign.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/rcodesign.tar.gz" -C "$RUNNER_TEMP"
+          echo "RCODESIGN=$RUNNER_TEMP/$N/rcodesign" >> "$GITHUB_ENV"
+      - name: Build the binaries
         working-directory: server
-        run: VERSION="${GITHUB_REF_NAME#v}" node build/build.mjs linux-x64 linux-arm64 windows-x64
+        run: VERSION="${GITHUB_REF_NAME#v}" node build/build.mjs linux-x64 linux-arm64 windows-x64 macos-arm64 macos-x64
       - uses: actions/upload-artifact@v4
-        with: { name: server-other, path: 'server/dist/wtflicks-*', if-no-files-found: error }
+        with: { name: server, path: 'server/dist/wtflicks-*', if-no-files-found: error }
 
   test:
     name: Test on ${{ matrix.os }}
-    needs: [server-mac, server-other]
+    needs: [server]
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { os: macos-15, bin: wtflicks-macos-arm64 }
-          - { os: macos-15, bin: wtflicks-macos-x64, run: 'arch -x86_64' }
           - { os: ubuntu-latest, bin: wtflicks-linux-x64 }
           - { os: windows-latest, bin: wtflicks-windows-x64.exe }
     runs-on: ${{ matrix.os }}
     defaults: { run: { shell: bash } }
-    steps:
+    steps: &test-steps
       - uses: actions/download-artifact@v4
-        with: { pattern: 'server-*', merge-multiple: true }
+        with: { name: server }
       - name: Start the server and check the setup page and API
         env: { WTFLICKS_DATA: '${{ runner.temp }}/wtfdata', PORT: '32511' }
         run: |
@@ -86,14 +77,29 @@ jobs:
           cat server.log
           test -f "$WTFLICKS_DATA/config.json"
 
+  # Not in the release job's `needs`: a macOS runner that never starts mustn't hold up a release. So
+  # this can fail after publishing: then the macOS binaries are broken, or no runner came (no steps).
+  test-mac:
+    name: Test on macOS (${{ matrix.bin }})
+    needs: [server]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { bin: wtflicks-macos-arm64 }
+          - { bin: wtflicks-macos-x64, run: 'arch -x86_64' }
+    runs-on: macos-15
+    defaults: { run: { shell: bash } }
+    steps: *test-steps
+
   windows-installer:
     name: Windows installer
-    needs: [server-other]
+    needs: [server]
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: server-other, path: dl }
+        with: { name: server, path: dl }
       - name: Install from the freshly built files, then use the Start menu scripts
         shell: powershell
         run: |

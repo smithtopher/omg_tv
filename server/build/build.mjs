@@ -6,7 +6,9 @@
 // 1. esbuild bundles the source and the setup page into one CommonJS file.
 // 2. That becomes a Node "single executable application": the official Node binary for the target
 //    with our script injected. The script blob is platform-independent (no code cache/snapshot),
-//    so one machine can build every target; macOS binaries must then be signed on a Mac.
+//    so one machine can build every target. macOS binaries must then be signed (ad hoc: Apple
+//    silicon runs nothing unsigned): with codesign on a Mac, elsewhere with rcodesign
+//    (https://github.com/indygreg/apple-platform-rs), found on PATH or via RCODESIGN=<path>.
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -69,20 +71,23 @@ function nodeBinary(target) {
   return out;
 }
 
+const rcodesign = process.env.RCODESIGN || (process.platform === 'darwin' ? null : 'rcodesign');
+
 const postject = path.join(root, 'node_modules/postject/dist/cli.js');
 for (const target of targets) {
   const [os] = target.split('-');
   const exe = path.join(dist, `wtflicks-${target}${os === 'windows' ? '.exe' : ''}`);
   fs.copyFileSync(nodeBinary(target), exe);
   fs.chmodSync(exe, 0o755);
-  if (os === 'macos') {
-    if (process.platform !== 'darwin') throw new Error('macOS binaries must be built on a Mac (they need signing)');
-    execFileSync('codesign', ['--remove-signature', exe]);
-  }
+  // rcodesign can't remove Node's own signature, but replaces it when signing.
+  if (os === 'macos' && !rcodesign) execFileSync('codesign', ['--remove-signature', exe]);
   execFileSync(process.execPath, [postject, exe, 'NODE_SEA_BLOB', blob,
     '--sentinel-fuse', 'NODE_SEA_FUSE_fce680ab2cc467b6e072b8b5df1996b2',
     ...(os === 'macos' ? ['--macho-segment-name', 'NODE_SEA'] : [])], { stdio: 'ignore' });
-  if (os === 'macos') execFileSync('codesign', ['--sign', '-', exe]);
+  if (os === 'macos') {
+    if (rcodesign) execFileSync(rcodesign, ['sign', exe], { stdio: ['ignore', 'ignore', 'inherit'] });
+    else execFileSync('codesign', ['--sign', '-', exe]);
+  }
   console.log(`Built ${path.relative(root, exe)} (${(fs.statSync(exe).size / 1e6).toFixed(0)} MB)`);
 }
 for (const f of [blob, seaConfig]) fs.rmSync(f);
