@@ -2,13 +2,22 @@
 // (e.g. SABnzbd at home) reaches the provider from this server's IP. Some providers (Newshosting)
 // allow one IP per account at a time; going through here keeps everything on one IP.
 //
-// Bytes are passed on untouched: the download app does its own SSL and login with the
+// Bytes are normally passed on untouched: the download app does its own SSL and login with the
 // provider, so this server never sees the password or the articles. It only ever connects to
 // the provider set up on the setup page, so it can't be used to reach anything else.
+//
+// With a password map (passwordmap.js) the relay has to read the login to swap the password. Then it
+// ends the download app's SSL itself, with the certificate in the settings folder (relay-cert.pem and
+// relay-key.pem), and makes its own, verified SSL connection to the provider.
+import crypto from 'node:crypto';
+import fs from 'node:fs';
 import net from 'node:net';
+import path from 'node:path';
+import tls from 'node:tls';
 import { config, events, getSettings } from './config.js';
 import { locate } from './geoip.js';
 import * as maintenance from './maintenance.js';
+import * as passwords from './passwordmap.js';
 
 export const DEFAULT_PORT = 5563;
 export const MAX_CONNECTIONS = 50;
@@ -31,6 +40,51 @@ let error = '';
 const conns = new Set(); // { client, upstream, ip }
 const clients = new Map(); // ip -> { ip, location, open, total, up, down, since, last }
 
+// The certificate shown to download apps when passwords are swapped. Read again when the files
+// change, so a renewed one is used without a restart.
+const CERT_FILE = path.join(config.dataDir, 'relay-cert.pem');
+const KEY_FILE = path.join(config.dataDir, 'relay-key.pem');
+let cert = { stamp: null, context: null, expires: 0, error: '' };
+
+function certificate() {
+  let stamp = 'none';
+  try { stamp = [CERT_FILE, KEY_FILE].map((f) => fs.statSync(f)).map((s) => `${s.mtimeMs}:${s.size}:${s.ino}`).join(); } catch {}
+  if (stamp === cert.stamp) return cert;
+  cert = { stamp, context: null, expires: 0, error: '' };
+  if (stamp === 'none') {
+    cert.error = 'no certificate: put relay-cert.pem and relay-key.pem in the settings folder';
+    return cert;
+  }
+  try {
+    const pem = fs.readFileSync(CERT_FILE);
+    cert.context = tls.createSecureContext({ cert: pem, key: fs.readFileSync(KEY_FILE) });
+    cert.expires = Date.parse(new crypto.X509Certificate(pem).validTo);
+  } catch (e) {
+    cert.context = null;
+    cert.error = `relay-cert.pem and relay-key.pem can't be used (${e.code || e.message})`;
+    console.warn(`[relay] ${cert.error}`);
+  }
+  return cert;
+}
+
+/** Whether new connections get their password swapped, and if not, why. */
+function swapping() {
+  const entries = passwords.size();
+  const error = passwords.error();
+  if (!entries) return { entries, active: false, error };
+  if (!config.nntp.ssl) return { entries, active: true, error: '' };
+  const c = certificate();
+  const expired = c.context && c.expires < Date.now();
+  return { entries, active: !!c.context, error: expired ? 'the certificate has expired' : c.error, expires: c.expires || null };
+}
+
+let warned = 0;
+function upstreamFailed(e) {
+  if (Date.now() - warned < 60_000) return;
+  warned = Date.now();
+  console.warn(`[relay] provider connection: ${e.message}`);
+}
+
 const plainIp = (a) => String(a || '').replace(/^::ffff:/, '');
 
 function client(ip) {
@@ -43,19 +97,25 @@ function client(ip) {
   return c;
 }
 
-function onConnection(sock) {
-  const ip = plainIp(sock.remoteAddress);
+function onConnection(raw) {
+  const ip = plainIp(raw.remoteAddress);
   const { connections } = settings();
   if (maintenance.state() || !config.nntp.host || conns.size >= connections) {
     // The download app is talking SSL, so there's no way to send it a readable reason: just close.
-    sock.destroy();
+    raw.destroy();
     return;
   }
   const c = client(ip);
   c.open++;
   c.total++;
   c.last = Date.now();
-  const upstream = net.connect({ host: config.nntp.host, port: config.nntp.port });
+  const { host, port, ssl } = config.nntp;
+  const swap = swapping().active;
+  raw.setNoDelay(true);
+  raw.on('error', () => {}); // reported on `sock` too, which closes both sides
+  const sock = swap && ssl ? new tls.TLSSocket(raw, { isServer: true, secureContext: certificate().context }) : raw;
+  const upstream = swap && ssl ? tls.connect({ host, port, servername: net.isIP(host) ? undefined : host }) : net.connect({ host, port });
+  if (swap) upstream.on('error', upstreamFailed);
   const entry = { client: sock, upstream, ip };
   conns.add(entry);
   let done = false;
@@ -76,7 +136,8 @@ function onConnection(sock) {
   }
   sock.on('data', (d) => { c.up += d.length; });
   upstream.on('data', (d) => { c.down += d.length; });
-  sock.pipe(upstream);
+  if (swap) sock.pipe(passwords.swapper()).pipe(upstream);
+  else sock.pipe(upstream);
   upstream.pipe(sock);
 }
 
@@ -135,6 +196,7 @@ export function stats() {
     error,
     open: conns.size,
     max: s.connections,
+    swap: swapping(),
     clients: [...clients.values()].map(({ ip, location, open, total, up, down, since }) => ({ ip, location, open, total, up, down, since })),
   };
 }

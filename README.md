@@ -290,6 +290,20 @@ The relay has its own connection cap (extra ones are closed), drops connections 
 minutes, and closes everything in maintenance mode. The setup page shows who is connected, from
 where, and how much they downloaded.
 
+**Password map (optional).** Lets a download app log in with a password of your choosing instead of
+the provider's. Add pairs under Usenet relay on the setup page: when the app sends a password on the
+list, the provider gets the other one; any other password, and the username, are passed on as they
+are. The pairs are kept in plain text in `password-map.json` in the settings folder, as
+`{ "password from the app": "password for the provider" }`; edits by hand work without a restart.
+Pick long passwords: one of them plus your username is enough to use your account through the relay.
+
+To read the login, the relay has to decrypt the connection while the map has entries (it opens its
+own SSL connection to the provider). With SSL that needs a certificate the download app accepts, for
+the server's own name: `relay-cert.pem` (full chain) and `relay-key.pem` in the settings folder,
+e.g. copies of your reverse proxy's. Renewed files are picked up by themselves. Without them nothing
+is swapped, and the setup page says so. The download app must then use the server's own name as Host.
+To change the Usenet server later, empty the map first: its passwords aren't sent to another server.
+
 ## Troubleshooting
 
 - **TV can't find the server:** both must be on the same network (not a guest network). Type the

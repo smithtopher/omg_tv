@@ -27,6 +27,7 @@ import * as maintenance from './maintenance.js';
 import * as limits from './ratelimit.js';
 import * as accounts from './accounts.js';
 import * as relay from './relay.js';
+import * as passwords from './passwordmap.js';
 import * as notify from './notify.js';
 
 /* global __ADMIN_HTML__, __WATCH_HTML__, __REGISTER_HTML__, __HLS_JS__ */
@@ -129,6 +130,16 @@ export function lanUrls() {
     .map((i) => `http://${i.address}:${config.port}`);
 }
 
+/**
+ * The relay sends the password map's replacements to the Usenet server, so they're bound to it like
+ * any saved secret (see keepSecret): the map has to be emptied before pointing at another server.
+ */
+function checkMapDestination(next, saved) {
+  if (passwords.size() && !sameUsenet(next, saved)) {
+    throw Object.assign(new Error('The relay\'s password map holds passwords for the current Usenet server. Remove its entries first, then change the server.'), { status: 400 });
+  }
+}
+
 const last4 = (s) => (s ? `…${String(s).slice(-4)}` : '');
 
 function publicSettings() {
@@ -141,6 +152,7 @@ function publicSettings() {
     usenet: { host: s.usenet.host, port: s.usenet.port, ssl: s.usenet.ssl, username: s.usenet.username, connections: s.usenet.connections, passwordSet: !!s.usenet.password },
     sab: { url: s.sab.url, apiKeySet: !!s.sab.apiKey },
     relay: relay.settings(),
+    passwordMap: passwords.publicList(),
     notify: { ...notify.publicSettings(), suggestedTopic: notify.newTopic() },
     mediaDirs: s.mediaDirs || [],
     encoder: s.encoder || 'auto',
@@ -176,6 +188,7 @@ function applyEdit(b) {
       connections: Math.max(1, Math.min(nntp.MAX_CONNECTIONS, Number(u.connections ?? s.usenet.connections) || 10)),
     };
     patch.usenet.password = keepSecret(u.password, s.usenet.password, sameUsenet(patch.usenet, s.usenet), 'Usenet password');
+    checkMapDestination(patch.usenet, s.usenet);
   }
   if (b.sab) {
     const url = String(b.sab.url ?? s.sab.url).trim().replace(/\/+$/, '');
@@ -193,11 +206,13 @@ function applyEdit(b) {
       connections: Math.max(1, Math.min(relay.MAX_CONNECTIONS, Number(b.relay.connections ?? r.connections) || relay.MAX_CONNECTIONS)),
     };
   }
+  const map = Array.isArray(b.passwordMap) ? passwords.clean(b.passwordMap) : null;
   if (b.notify) patch.notify = notify.clean(b.notify, notifyToken(b.notify, s));
   if (Array.isArray(b.mediaDirs)) patch.mediaDirs = b.mediaDirs.map((d) => String(d).trim()).filter(Boolean);
   if (typeof b.encoder === 'string') patch.encoder = b.encoder;
   if (typeof b.ffmpegPath === 'string') patch.ffmpegPath = b.ffmpegPath.trim();
   const portChanged = patch.port != null && patch.port !== s.port;
+  if (map) passwords.save(map);
   saveSettings(patch);
   return { portChanged };
 }
@@ -479,6 +494,7 @@ export async function handle(req, res, url) {
       const found = readSabnzbd();
       if (!found) return json(res, 404, { error: 'SABnzbd config not found on this computer' }), true;
       const s = getSettings();
+      if (found.usenet) checkMapDestination(found.usenet, s.usenet);
       saveSettings({
         sab: found.sab,
         ...(found.usenet ? { usenet: found.usenet } : {}),

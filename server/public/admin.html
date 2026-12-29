@@ -42,7 +42,7 @@
   button.link { background: none; border: none; color: var(--acc); padding: 0 }
   .actions { display: flex; gap: 10px; align-items: center; margin-top: 14px; flex-wrap: wrap }
   .msg { font-size: 14px } .msg.ok { color: var(--ok) } .msg.bad { color: var(--bad) }
-  .ix { border: 1px solid var(--line); border-radius: 10px; padding: 4px 14px 14px; margin: 10px 0; background: #140f1b }
+  .ix, .pm { border: 1px solid var(--line); border-radius: 10px; padding: 4px 14px 14px; margin: 10px 0; background: #140f1b }
   .check { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--fg); font-size: 14px }
   .check input { width: auto }
   .devices, .act { border-collapse: collapse; width: 100% }
@@ -231,7 +231,7 @@
         <div><label for="r-port">Port</label><input type="number" id="r-port" value="5563" min="1024" max="65535"></div>
         <div><label for="r-conn">Connections</label><input type="number" id="r-conn" value="50" min="1" max="50"></div>
       </div>
-      <p class="muted">The download app connects to this server on that port and logs in to your provider itself: the bytes are passed on untouched, with its own SSL, so this server never sees its password. It only ever reaches the provider above. Keep this server's connections plus the relay's within your plan, and open the port in the server's firewall.</p>
+      <p class="muted">The download app connects to this server on that port and logs in to your provider itself: the bytes are passed on untouched, with its own SSL, so this server never sees its password (unless you use the password map below). It only ever reaches the provider above. Keep this server's connections plus the relay's within your plan, and open the port in the server's firewall.</p>
       <details>
         <summary>SABnzbd settings</summary>
         <p class="muted">Config → Servers → Add Server. Host: this server's address. Port: the relay port. SSL on (if the provider above uses SSL). Username and password: your provider's. Connections: no more than the relay's. Certificate verification: Minimal; if the test complains, point the provider's name (e.g. news.newshosting.com) at this server in your computer's hosts file and use that name as Host. Then switch off the direct server for the same provider, or it adds a second address again. A speed limit (Config → General) leaves room for people watching.</p>
@@ -241,6 +241,15 @@
         <span class="msg" id="rMsg"></span>
       </div>
       <div id="rStatus" class="muted" style="margin-top:10px"></div>
+      <p style="margin:20px 0 6px"><b>Password map</b> <span class="opt">optional</span></p>
+      <p class="muted">When a download app logs in through the relay with a password listed here, the provider gets the other one instead. Any other password is passed on as it is. The username isn't changed. Use long passwords: anyone with one of them and your username can use your account through the relay.</p>
+      <div id="pwMap"></div>
+      <p class="muted">With entries here, the relay decrypts the connection to read the login, so with SSL it needs a certificate for this server's name: <code>relay-cert.pem</code> and <code>relay-key.pem</code> in the settings folder. The entries are kept there too, in <code>password-map.json</code>.</p>
+      <div class="actions">
+        <button id="addPm">+ Add password</button>
+        <button class="primary" id="savePm">Save password map</button>
+        <span class="msg" id="pmMsg"></span>
+      </div>
     </section>
 
     <section>
@@ -393,6 +402,23 @@ function ixRow(ix = { name: '', url: '', enabled: true }) {
 }
 const readIx = (d) => ({ id: d.dataset.id || undefined, name: d.querySelector('.n').value, url: d.querySelector('.u').value, apiKey: d.querySelector('.k').value, enabled: d.querySelector('.e').checked });
 
+function pmRow(from = '') {
+  const d = document.createElement('div');
+  d.className = 'pm';
+  d.dataset.was = from;
+  d.innerHTML = `
+    <div class="row">
+      <div><label>Password from the app</label><input type="text" class="f" autocomplete="off" spellcheck="false"></div>
+      <div><label>Password for the provider</label><input type="password" class="v" autocomplete="new-password"></div>
+    </div>
+    <div class="actions"><button class="r">Remove</button></div>`;
+  d.querySelector('.f').value = from;
+  d.querySelector('.v').placeholder = keyPlaceholder(!!from);
+  d.querySelector('.r').onclick = () => d.remove();
+  return d;
+}
+const readPm = (d) => ({ was: d.dataset.was, from: d.querySelector('.f').value, to: d.querySelector('.v').value });
+
 function fill(s) {
   S = s;
   const box = $('indexers');
@@ -409,6 +435,7 @@ function fill(s) {
   $('r-on').checked = !!s.relay?.enabled;
   $('r-port').value = s.relay?.port || 5563;
   $('r-conn').value = s.relay?.connections || 50;
+  $('pwMap').replaceChildren(...(s.passwordMap || []).map((m) => pmRow(m.from)));
   fillNotify(s.notify);
   $('tmdb').value = '';
   $('tmdb').placeholder = keyPlaceholder(s.tmdbKeySet, s.tmdbKeyHint);
@@ -479,6 +506,9 @@ $('importSab').onclick = (e) => busy(e.target, async () => {
 });
 
 $('saveR').onclick = (e) => busy(e.target, async () => { await save('rMsg', { relay: { enabled: $('r-on').checked, port: $('r-port').value, connections: $('r-conn').value } }); loadActivity().catch(() => {}); });
+
+$('addPm').onclick = () => $('pwMap').appendChild(pmRow());
+$('savePm').onclick = (e) => busy(e.target, async () => { await save('pmMsg', { passwordMap: [...document.querySelectorAll('.pm')].map(readPm) }); loadActivity().catch(() => {}); });
 
 // Phone notifications (ntfy)
 function fillNotify(n) {
@@ -647,7 +677,9 @@ function relayStatus(r) {
   if (r.error) return void (box.innerHTML = `<b>Not running:</b> ${esc(r.error)}`);
   if (!r.listening) return void (box.textContent = 'Starting…');
   const who = r.clients.map((c) => `${where(c)}: ${c.open} open, ${fmtBytes(c.down)} down`).join('<br>');
-  box.innerHTML = `Listening on port ${r.port}, ${r.open}/${r.max} connections in use.` + (who ? `<br>${who}` : ' Nobody connected in the last 10 minutes.');
+  box.innerHTML = `Listening on port ${r.port}, ${r.open}/${r.max} connections in use.` + (who ? `<br>${who}` : ' Nobody connected in the last 10 minutes.')
+    + (r.swap.active ? `<br>Password map on${r.swap.expires ? `, certificate valid until ${new Date(r.swap.expires).toLocaleDateString()}` : ''}.` : '')
+    + (r.swap.error ? `<br><b>Password map ${r.swap.active ? 'problem' : 'not used'}:</b> ${esc(r.swap.error)}` : '');
 }
 
 async function loadActivity() {
