@@ -302,8 +302,9 @@ where, and how much they downloaded.
 **Relay usage** on the setup page keeps 30 days of who downloaded how much (`relay-history.jsonl` in
 the settings folder, at most 2000 sessions after the daily clean-up). People are told apart by address,
 or by the name given to their password map entry. While the relay decrypts (see below), it also lists
-the names of the posted files; many posts use random names, which are only counted. Tell the people
-using your relay that this is kept.
+the names of the posted files. For posts with random names it looks for the real one at the start of
+their RAR and par2 files; where there is none, only the size is counted. Tell the people using your
+relay that this is kept.
 
 **Password map (optional).** Lets a download app log in with a password of your choosing instead of
 the provider's. Add pairs under Usenet relay on the setup page: when the app sends a password on the

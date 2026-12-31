@@ -255,13 +255,13 @@
         <summary>Relay usage (last 30 days)</summary>
         <table class="act hist"><tbody id="ruPeople"></tbody></table>
         <table class="act hist"><tbody id="ruSessions"></tbody></table>
-        <p class="muted">File names are a best guess from the posts themselves, and only known while the relay decrypts (password map in use). Many posts use random names. Let the people using the relay know that this is kept.</p>
+        <p class="muted">File names are a best guess, and only known while the relay decrypts (password map in use). When a post has a random name, the relay looks for the real one at the start of its RAR and par2 files; some have none. Let the people using the relay know that this is kept.</p>
         <div class="actions"><button id="ruClear">Clear relay usage</button><span class="msg" id="ruMsg"></span></div>
       </details>
       <p style="margin:20px 0 6px"><b>Password map</b> <span class="opt">optional</span></p>
       <p class="muted">When a download app logs in through the relay with a password listed here, the provider gets the other one instead. Any other password is passed on as it is. The username isn't changed. Use long passwords: anyone with one of them and your username can use your account through the relay.</p>
       <div id="pwMap"></div>
-      <p class="muted">With entries here, the relay decrypts the connection to read the login, and notes who downloaded how much and the posted file names (Relay usage above). With SSL it needs a certificate for this server's name: <code>relay-cert.pem</code> and <code>relay-key.pem</code> in the settings folder. The entries are kept there too, in <code>password-map.json</code>.</p>
+      <p class="muted">With entries here, the relay decrypts the connection to read the login, and notes who downloaded how much and the file names (Relay usage above). With SSL it needs a certificate for this server's name: <code>relay-cert.pem</code> and <code>relay-key.pem</code> in the settings folder. The entries are kept there too, in <code>password-map.json</code>.</p>
       <div class="actions">
         <button id="addPm">+ Add password</button>
         <button class="primary" id="savePm">Save password map</button>
