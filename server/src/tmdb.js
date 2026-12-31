@@ -233,10 +233,26 @@ function pickTrailer(videos = []) {
   return best ? best.key : null;
 }
 
+/**
+ * "More like this": TMDB's recommendations, topped up with its "similar" titles (matched on genre and
+ * keywords, so weaker) when there are few. Without overviews: these are cached by the hundred.
+ */
+function related(r, type) {
+  const out = new Map();
+  const add = (list) => {
+    for (const x of list?.results || []) {
+      if (out.size < 20 && x.id !== r.id && x.poster_path && !x.adult && !out.has(x.id)) out.set(x.id, { ...shape(x, type), overview: '' });
+    }
+  };
+  add(r.recommendations);
+  if (out.size < 8) add(r.similar);
+  return [...out.values()];
+}
+
 export async function details(type, id) {
   need();
   return fresh(`details:${type}:${id}`, 6 * 3600_000, async () => {
-    const r = await get(`/${type}/${id}`, { append_to_response: 'external_ids,videos' });
+    const r = await get(`/${type}/${id}`, { append_to_response: 'external_ids,videos,recommendations,similar' });
     if (!r) throw Object.assign(new Error('not found on TMDB'), { status: 404 });
     const d = {
       ...shape(r, type),
@@ -247,6 +263,7 @@ export async function details(type, id) {
       imdbId: r.external_ids?.imdb_id || r.imdb_id || null,
       tvdbId: r.external_ids?.tvdb_id || null,
       trailer: pickTrailer(r.videos?.results),
+      related: related(r, type),
     };
     if (type === 'tv') {
       d.seasons = (r.seasons || [])

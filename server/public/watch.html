@@ -268,6 +268,7 @@
   <div class="top">
     <button id="pclose" title="Back (Esc)">← Back</button>
     <div class="name"><div id="pname"></div><span class="rel" id="prel"></span></div>
+    <button id="ptitle" class="hide" title="Go to this title's page (I)">ⓘ Title page</button>
     <span class="badge hide" id="pbadge">Converting on server</span>
   </div>
   <div class="ctl">
@@ -292,7 +293,7 @@
       <img alt="">
       <small>Up next</small>
       <h2></h2>
-      <div class="btns"><button class="primary" id="pendplay">▶ Play next episode</button><button id="pendback">Back</button></div>
+      <div class="btns"><button class="primary" id="pendplay">▶ Play next episode</button><button id="pendtitle">Show page</button><button id="pendback">Back</button></div>
     </div>
   </div>
 </div>
@@ -434,18 +435,26 @@ function errorBox(e, retry) {
     retry ? h('button', { onclick: retry }, 'Try again') : null);
 }
 
+/** For a page to check after waiting: has another page been opened meanwhile? Then it must not draw. */
+function leftPage() {
+  const here = location.hash;
+  return () => location.hash !== here;
+}
+
 async function load(fn) {
+  const left = leftPage();
   view.replaceChildren(h('div', { class: 'spin' }));
   try { await fn(); } catch (e) {
     if (e instanceof NeedsPairing) return showPairing();
+    if (left()) return;
     view.replaceChildren(errorBox(e, () => route()));
   }
 }
 
 // ---- pages ----
 // "Continue watching" (resume, or a show's next episode) and "Watched", this person's own.
-function recentRows(r, list) {
-  if (!r) return listRow(list);
+function recentRows(r, list, forYou) {
+  if (!r) return [...listRow(list), ...forYouRow(forYou)];
   const hide = (c, el) => async (ev) => {
     ev.preventDefault(); ev.stopPropagation();
     el.remove();
@@ -483,8 +492,20 @@ function recentRows(r, list) {
   return [
     ...(cont.length ? [h('h2', { class: 'row' }, 'Continue watching'), h('div', { class: 'strip wide' }, cont)] : []),
     ...listRow(list),
+    ...forYouRow(forYou),
     ...(done.length ? [h('h2', { class: 'row' }, 'Watched'), h('div', { class: 'strip' }, done)] : []),
   ];
+}
+
+// What TMDB recommends for this person's latest titles (server: recent.js).
+function forYouRow(f) {
+  if (!f?.items?.length) return [];
+  return [h('h2', { class: 'row' }, `Because you watched ${f.because.join(' and ')}`), h('div', { class: 'strip' }, f.items.map((m) => card(m)))];
+}
+/** The "More like this" row at the end of a film's or show's page. */
+function relatedRow(d) {
+  if (!d.related?.length) return [];
+  return [h('h2', { class: 'row', id: 'more' }, 'More like this'), h('div', { class: 'strip' }, d.related.map((m) => card(m)))];
 }
 
 // "My WTF Watch List": titles this person saved for later (server: watchlist.js).
@@ -519,10 +540,13 @@ function listButton(d) {
 }
 
 async function pageHome() {
-  const [{ rows }, recent, list] = await Promise.all([
+  const left = leftPage();
+  const [{ rows }, recent, list, forYou] = await Promise.all([
     api('GET', '/api/catalog/home'), api('GET', '/api/recent').catch(() => null), api('GET', '/api/watchlist').then((r) => r.items).catch(() => []),
+    api('GET', '/api/foryou').catch(() => null),
   ]);
-  view.replaceChildren(...recentRows(recent, list), ...rows.flatMap((r) => [
+  if (left()) return;
+  view.replaceChildren(...recentRows(recent, list, forYou), ...rows.flatMap((r) => [
     h('h2', { class: 'row' }, r.title),
     h('div', { class: 'strip' }, r.items.map((m) => card(m))),
   ]));
@@ -542,6 +566,7 @@ function yearChoices() {
   return [...out, ['older', 'Older']];
 }
 async function pageList(type, which, year) {
+  const left = leftPage();
   which = which || 'trending';
   year = year || '';
   const chip = ([k, label]) => h('button', { class: k === which ? 'on' : '', onclick: () => (location.hash = listHref(type, k, year)) }, label);
@@ -549,6 +574,7 @@ async function pageList(type, which, year) {
   genresOf[type] ||= api('GET', `/api/catalog/genres/${type}`).then((r) => r.genres).catch(() => { delete genresOf[type]; return []; });
   const getPage = (p) => api('GET', `/api/catalog/list/${type}/${which}?page=${p}${year ? `&year=${year}` : ''}`);
   const [genres, first] = await Promise.all([genresOf[type], getPage(1).catch(() => ({ items: [], more: false }))]);
+  if (left()) return;
   // Pages overlap a little (popularity shifts between requests), so skip titles already shown.
   const seen = new Set();
   const fresh = (items) => items.filter((m) => !seen.has(m.tmdbId) && seen.add(m.tmdbId));
@@ -718,7 +744,9 @@ async function pageSearch(q) {
 }
 
 async function pageLibrary() {
+  const left = leftPage();
   const { items } = await api('GET', '/api/library');
+  if (left()) return;
   if (!items.length) return view.replaceChildren(h('p', { class: 'muted' }, 'No finished downloads in the library folders yet.'));
   view.replaceChildren(h('div', { class: 'grid' }, items.map((it) => {
     const m = it.meta || {};
@@ -801,7 +829,9 @@ async function saveRelease(b, body) {
 }
 
 async function pageMovie(id, rel) {
+  const left = leftPage();
   const d = await api('GET', `/api/catalog/movie/${id}`);
+  if (left()) return;
   const label = `${d.title}${d.year ? ` (${d.year})` : ''}`;
   const relSlot = h('div');
   const p = d.progress;
@@ -812,18 +842,22 @@ async function pageMovie(id, rel) {
       h('button', { class: 'choose', onclick: (e) => { e.target.disabled = true; relSlot.replaceChildren(h('h2', { class: 'row' }, 'Releases'), releaseList('movie', d.tmdbId, null, label)); } }, 'Choose release'),
       listButton(d),
       trailerButton(d)),
-    relSlot);
+    relSlot, ...relatedRow(d));
   if (rel) { view.querySelector('button.choose').click(); relSlot.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
 }
 
 async function pageTv(id, season, rel) {
+  const left = leftPage();
   const d = await api('GET', `/api/catalog/tv/${id}`);
+  if (left()) return;
   const seasons = d.seasons || [];
   const n = Number(season) || seasons[0]?.number || 1;
   const eps = h('div', { class: 'eps' }, h('div', { class: 'spin' }));
   const tabs = h('div', { class: 'tabs', style: 'margin-top:22px' }, seasons.map((s) =>
     h('button', { class: s.number === n ? 'on' : '', onclick: () => (location.hash = `#/tv/${id}?s=${s.number}`) }, s.name || `Season ${s.number}`)));
-  view.replaceChildren(hero(d, listButton(d), trailerButton(d)), tabs, eps);
+  // The row comes after a possibly long list of episodes, so there's a button to jump to it.
+  const more = d.related?.length ? h('button', { onclick: () => $('more').scrollIntoView({ behavior: 'smooth', block: 'center' }) }, 'More like this') : null;
+  view.replaceChildren(hero(d, listButton(d), trailerButton(d), more), tabs, eps, ...relatedRow(d));
   const { episodes } = await api('GET', `/api/catalog/tv/${id}/season/${n}`);
   const today = new Date().toISOString().slice(0, 10);
   eps.replaceChildren(...episodes.map((e) => {
@@ -888,7 +922,8 @@ function openPlayer(name, release) {
   P.el.classList.remove('hide', 'idle');
   document.body.style.overflow = 'hidden';
   P.triedHls = false; P.info = null; P.offset = 0; P.pending = null; P.forceHls = false; P.audioIndex = null;
-  P.next = null; P.show = ''; P.warmed = false;
+  P.next = null; P.show = ''; P.warmed = false; P.title = null;
+  $('ptitle').classList.add('hide');
   $('pnext').classList.add('hide'); $('pend').classList.add('hide');
   SUB.chosen = undefined; // a new title: pick from the saved preference
   subsMenu(false);
@@ -898,6 +933,8 @@ function openPlayer(name, release) {
 
 async function playStream(req) {
   openPlayer(req.label, '');
+  P.title = req.type === 'tv' ? `#/tv/${req.tmdbId}?s=${req.season}` : `#/movie/${req.tmdbId}`;
+  $('ptitle').classList.remove('hide');
   pstatus(`${req.label}\n\n${req.releaseId ? 'Opening release…' : 'Finding the best release…'}`);
   try {
     const body = { type: req.type, tmdbId: req.tmdbId, season: req.season, episode: req.episode };
@@ -921,7 +958,7 @@ async function playStream(req) {
     // Back to the title's page with the release list open (for an episode: that episode's).
     const href = req.type === 'tv' ? `#/tv/${req.tmdbId}?s=${req.season}&rel=${req.episode}` : `#/movie/${req.tmdbId}?rel=1`;
     $('pstatus').append(h('div', { class: 'pfail' },
-      h('button', { class: 'primary', onclick: () => { closePlayer(false); if (location.hash === href) route(); else location.hash = href; } }, 'Choose another release'),
+      h('button', { class: 'primary', onclick: () => leaveTo(href) }, 'Choose another release'),
       h('button', { onclick: () => closePlayer() }, 'Back')));
     $('pstatus').querySelector('button').focus();
   }
@@ -1087,6 +1124,12 @@ function closePlayer(reroute = true) {
   if (reroute) route(); // refresh progress bars
 }
 
+/** Close the player and go to a page (reloading it if it's the one underneath). */
+function leaveTo(href) {
+  closePlayer(false);
+  if (location.hash === href) route(); else location.hash = href;
+}
+
 let seeking = false;
 $('pseek').addEventListener('input', () => { seeking = true; $('ptime').textContent = `${fmtTime(($('pseek').value / 1000) * total())} / ${fmtTime(total())}`; });
 $('pseek').addEventListener('change', () => { seeking = false; seekTo(($('pseek').value / 1000) * total()); });
@@ -1094,6 +1137,7 @@ $('pplay').onclick = () => (video.paused ? video.play() : video.pause());
 $('pback').onclick = () => seekTo((P.pending ?? abs()) - 10);
 $('pfwd').onclick = () => seekTo((P.pending ?? abs()) + 10);
 $('pclose').onclick = closePlayer;
+$('ptitle').onclick = $('pendtitle').onclick = () => { if (P.title) leaveTo(P.title); };
 $('tclose').onclick = closeTrailer;
 $('trailer').addEventListener('click', (e) => { if (e.target.id === 'trailer') closeTrailer(); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('trailer').classList.contains('hide')) closeTrailer(); });
@@ -1214,6 +1258,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'ArrowRight' || k === 'l') { e.preventDefault(); seekTo((P.pending ?? abs()) + 10); }
   else if (k === 'f') $('pfull').click();
   else if (k === 'm') $('pmute').click();
+  else if (k === 'i') { $('ptitle').click(); return; }
   else if (k === 'ArrowUp' || k === 'ArrowDown') { e.preventDefault(); setVolume(video.volume + (k === 'ArrowUp' ? 0.1 : -0.1)); }
   else if (k === 'c') subsToggle();
   else if (k === 'Escape' && !$('pccmenu').classList.contains('hide')) subsMenu(false);

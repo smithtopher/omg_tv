@@ -377,6 +377,7 @@ route('POST', '/api/stream', async ({ body, req }) =>
 
 // The home screen's "Continue watching" and "Watched" rows, for whoever is asking.
 route('GET', '/api/recent', async ({ req }) => recent.rows(progress.ownerOf(req)));
+route('GET', '/api/foryou', async ({ req }) => recent.forYou(progress.ownerOf(req)));
 route('POST', '/api/recent/hide', async ({ body, req }) => recent.hide(progress.ownerOf(req), String(body.key || '')));
 
 // "My WTF Watch List" (watchlist.js): GET the list, POST { type, tmdbId, on } to add or remove.

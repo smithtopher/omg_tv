@@ -2,6 +2,7 @@ package com.omgtv
 
 import android.app.AlertDialog
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.util.TypedValue
 import android.view.Gravity
@@ -92,6 +93,7 @@ class PlayerActivity : ComponentActivity() {
     private lateinit var player: ExoPlayer
     private lateinit var view: PlayerView
     private lateinit var osd: TextView
+    private lateinit var titleButton: TextView // "Title page", shown with the player's controls
     private lateinit var status: TextView // big centred message while a stream is being opened
 
     private lateinit var mediaId: String
@@ -160,6 +162,25 @@ class PlayerActivity : ComponentActivity() {
             setPadding(24, 12, 24, 12)
             visibility = View.GONE
         }
+        titleButton = TextView(this).apply {
+            text = "ⓘ  Title page"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            setPadding(36, 18, 36, 18)
+            isFocusable = true
+            isClickable = true
+            visibility = View.GONE
+            fun look(focused: Boolean) {
+                setTextColor(if (focused) Color.BLACK else Color.WHITE)
+                background = GradientDrawable().apply { cornerRadius = 60f; setColor(if (focused) Color.WHITE else 0xAA000000.toInt()) }
+            }
+            look(false)
+            nextFocusDownId = androidx.media3.ui.R.id.exo_play_pause
+            setOnFocusChangeListener { _, focused -> look(focused) }
+            setOnClickListener { goToTitle(releases = false) }
+        }
+        view.setControllerVisibilityListener(PlayerView.ControllerVisibilityListener { v ->
+            titleButton.visibility = if (v == View.VISIBLE && request != null) View.VISIBLE else View.GONE
+        })
         status = TextView(this).apply {
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 26f)
@@ -171,6 +192,7 @@ class PlayerActivity : ComponentActivity() {
             addView(view)
             addView(status, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER))
             addView(osd, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.END).apply { setMargins(0, 48, 48, 0) })
+            addView(titleButton, FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP or Gravity.START).apply { setMargins(48, 48, 0, 0) })
             addView(ComposeView(this@PlayerActivity).apply { setContent { NextOverlay(); FailOverlay() } })
         })
         lifecycleScope.launch { while (true) { delay(1000); updateNextOffer() } }
@@ -350,6 +372,14 @@ class PlayerActivity : ComponentActivity() {
             val controlsHidden = !view.isControllerFullyVisible
             when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> if (nextChip && controlsHidden) { playNext(); return true }
+                // Up, OK: the quick way to the title's page. (OK or Down show the controls as usual.)
+                KeyEvent.KEYCODE_DPAD_UP -> if (controlsHidden && request != null) {
+                    view.showController()
+                    titleButton.visibility = View.VISIBLE
+                    titleButton.requestFocus()
+                    titleButton.postDelayed({ if (titleButton.visibility == View.VISIBLE) titleButton.requestFocus() }, 300) // the controls take it as they appear
+                    return true
+                }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> if (controlsHidden) { seekBy(if (event.repeatCount > 2) 60.0 else 10.0); return true }
                 KeyEvent.KEYCODE_DPAD_LEFT -> if (controlsHidden) { seekBy(-10.0); return true }
                 KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { seekBy(30.0); return true }
@@ -398,9 +428,12 @@ class PlayerActivity : ComponentActivity() {
         failure = title to message
     }
 
-    /** Back to the app, on this title's page with its releases listed (for an episode: that episode's). */
-    private fun chooseRelease() {
-        request?.let { ReleasePick.request = it.copy(releaseId = null, fromStart = false) }
+    /** Back to the app, on this title's page, if asked with its releases listed (for an episode: that episode's). */
+    private fun goToTitle(releases: Boolean) {
+        request?.let {
+            GoToTitle.releases = releases
+            GoToTitle.request = it.copy(releaseId = null, fromStart = false)
+        }
         finish()
     }
 
@@ -419,7 +452,7 @@ class PlayerActivity : ComponentActivity() {
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                     Spacer(Modifier.height(28.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                        if (request != null) Button(onClick = ::chooseRelease, modifier = Modifier.focusRequester(focus)) { Text("Choose another release") }
+                        if (request != null) Button(onClick = { goToTitle(releases = true) }, modifier = Modifier.focusRequester(focus)) { Text("Choose another release") }
                         val back = Modifier.then(if (request == null) Modifier.focusRequester(focus) else Modifier)
                         if (request != null) OutlinedButton(onClick = ::finish, modifier = back) { Text("Back") }
                         else Button(onClick = ::finish, modifier = back) { Text("Back") }
@@ -457,6 +490,7 @@ class PlayerActivity : ComponentActivity() {
                     Spacer(Modifier.height(22.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                         Button(onClick = ::playNext, modifier = Modifier.focusRequester(focus)) { Text("▶  Play next episode") }
+                        OutlinedButton(onClick = { goToTitle(releases = false) }) { Text("Show page") }
                         OutlinedButton(onClick = ::finish) { Text("Back") }
                     }
                 }

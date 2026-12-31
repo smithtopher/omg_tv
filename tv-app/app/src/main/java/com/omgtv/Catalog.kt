@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -93,12 +94,32 @@ class Nav {
     fun requester(key: String) = focus.getOrPut(key) { FocusRequester() }
     fun list(key: String) = lists.getOrPut(key) { LazyListState() }
     fun grid(key: String) = grids.getOrPut(key) { LazyGridState() }
-    fun open(key: String, m: Meta) { returnKey = key; detail = m }
+
+    // Title pages passed through by "More like this", with the card pressed on each: Back retraces them.
+    private val trail = ArrayList<Pair<Meta, String>>()
+    /** The card to focus on the title page Back just returned to. */
+    var returnCard: String? = null
+
+    fun open(key: String, m: Meta) {
+        val from = detail
+        if (from != null) trail.add(from to key) else returnKey = key
+        returnCard = null
+        detail = m
+    }
+    /** Back from a title page: to the title page before it, else to the screen it was opened from. */
+    fun back() {
+        val last = trail.removeLastOrNull()
+        returnCard = last?.second
+        detail = last?.first
+    }
+    /** Leave the title pages altogether (a tab was picked). */
+    fun close() { trail.clear(); returnCard = null; detail = null; returnKey = null }
 }
 
-/** Set by the player when a stream couldn't open and "Choose another release" was pressed. */
-object ReleasePick {
+/** Set by the player to land on a title's page: with [releases], "Choose another release" was pressed. */
+object GoToTitle {
     var request by mutableStateOf<StreamRequest?>(null)
+    var releases = false
 }
 
 val LocalNav = staticCompositionLocalOf<Nav> { error("no nav") }
@@ -151,6 +172,14 @@ private fun CatalogPoster(m: Meta, key: String) {
     PosterTile(m.title, m.subtitle(), m.poster, m.backdrop, focusRequester = nav.requester(key)) { nav.open(key, m) }
 }
 
+/** A sideways row of titles; [key] keeps its scroll position and focus for the way back. */
+@Composable
+private fun PosterRow(items: List<Meta>, key: String) {
+    LazyRow(state = LocalNav.current.list(key), horizontalArrangement = Arrangement.spacedBy(16.dp), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)) {
+        items(items, key = { "${it.type}:${it.tmdbId}" }) { m -> CatalogPoster(m, "$key:${m.type}:${m.tmdbId}") }
+    }
+}
+
 // ---------- Home ----------
 
 /** "Continue watching" / "Watched" (this person's own), above the catalog rows. Reloaded on return from the player. */
@@ -163,6 +192,8 @@ fun HomeScreen(resumeTick: Int, onPlay: (Media) -> Unit) {
     LaunchedEffect(resumeTick) { runCatching { Api.recent() }.onSuccess { recent = it } }
     var list by remember { mutableStateOf(Api.peek<List<Meta>>("watchlist")) }
     LaunchedEffect(resumeTick) { runCatching { Api.watchlist() }.onSuccess { list = it } }
+    var forYou by remember { mutableStateOf(Api.peek<ForYou>("foryou")) }
+    LaunchedEffect(resumeTick) { runCatching { Api.forYou() }.onSuccess { forYou = it } }
     var listMenu by remember { mutableStateOf<Pair<Meta, String>?>(null) } // long-pressed watch list card + its focus key
     var menu by remember { mutableStateOf<Pair<RecentCard, String>?>(null) } // long-pressed card + its focus key
     var focusAfter by remember { mutableStateOf<String?>(null) } // where focus goes when the menu closes
@@ -219,6 +250,14 @@ fun HomeScreen(resumeTick: Int, onPlay: (Media) -> Unit) {
                                     PosterTile(m.title, m.subtitle(), m.poster, m.backdrop, focusRequester = nav.requester(k), onLongClick = { listMenu = m to k }) { nav.open(k, m) }
                                 }
                             }
+                        }
+                    }
+                }
+                forYou?.takeIf { it.items.isNotEmpty() }?.let { f ->
+                    item(key = "foryou") {
+                        Column {
+                            RowTitle("Because you watched ${f.because.joinToString(" and ")}")
+                            PosterRow(f.items, "home:foryou")
                         }
                     }
                 }
@@ -589,7 +628,35 @@ private fun KeyButton(label: String, modifier: Modifier, onClick: () -> Unit) {
 @Composable
 fun DetailsScreen(m: Meta, resumeTick: Int) {
     SetBackdrop(m.backdrop)
-    if (m.type == "tv") ShowDetails(m, resumeTick) else MovieDetails(m, resumeTick)
+    // Keyed: going from one title to another ("More like this") must start a fresh page.
+    key(m.type, m.tmdbId) { if (m.type == "tv") ShowDetails(m, resumeTick) else MovieDetails(m, resumeTick) }
+}
+
+private fun relatedKey(m: Meta) = "related:${m.type}:${m.tmdbId}"
+
+/** The "More like this" row, an item of a title page's list. */
+@Composable
+private fun RelatedRow(m: Meta, d: Details) {
+    Column {
+        RowTitle("More like this")
+        PosterRow(d.related, relatedKey(m))
+    }
+}
+
+/** Back on a title page from one of its "More like this" cards: scroll there and focus that card. */
+@Composable
+private fun RestoreRelated(d: Details?, failed: Boolean, listState: LazyListState, fallback: () -> Unit) {
+    val nav = LocalNav.current
+    LaunchedEffect(d != null, failed) {
+        val k = nav.returnCard ?: return@LaunchedEffect
+        if (d == null && !failed) return@LaunchedEffect
+        nav.returnCard = null
+        if (d?.related.isNullOrEmpty()) { fallback(); return@LaunchedEffect }
+        delay(60)
+        listState.scrollToItem((listState.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))
+        delay(80)
+        if (runCatching { nav.requester(k).requestFocus() }.isFailure) fallback()
+    }
 }
 
 @Composable
@@ -600,7 +667,8 @@ private fun Poster(m: Meta, w: Int = 220) {
 }
 
 @Composable
-private fun Facts(m: Meta, d: Details?) {
+private fun Facts(card: Meta, d: Details?) {
+    val m = d?.meta ?: card // cards from some rows lack the overview and rating
     val facts = listOfNotNull(
         m.year?.toString(),
         d?.runtime?.let { if (it >= 60) "${it / 60}h ${it % 60}m" else "${it}m" },
@@ -618,7 +686,7 @@ private fun Facts(m: Meta, d: Details?) {
 @Composable
 private fun MovieDetails(m: Meta, resumeTick: Int) {
     val play = LocalPlay.current
-    val (d, _, _) = rememberLoadKeyed("movie:${m.tmdbId}:$resumeTick") { Api.details("movie", m.tmdbId) }
+    val (d, error, _) = rememberLoadKeyed("movie:${m.tmdbId}:$resumeTick") { Api.details("movie", m.tmdbId) }
     val nav = LocalNav.current
     // Sent here by the player's "Choose another release": the list starts open, focus in it.
     var picked by remember { mutableStateOf(false) }
@@ -628,11 +696,14 @@ private fun MovieDetails(m: Meta, resumeTick: Int) {
     }
     val playFocus = remember { FocusRequester() }
     BackHandler(enabled = showReleases) { showReleases = false; runCatching { playFocus.requestFocus() } }
-    LaunchedEffect(m.tmdbId) { delay(60); if (!picked) runCatching { playFocus.requestFocus() } }
+    val listState = rememberLazyListState()
+    LaunchedEffect(m.tmdbId) { if (nav.returnCard != null) return@LaunchedEffect; delay(60); if (!picked) runCatching { playFocus.requestFocus() } }
+    RestoreRelated(d, error != null, listState) { runCatching { playFocus.requestFocus() } }
     val req = StreamRequest("movie", m.tmdbId, label = m.title)
     val p = d?.progress?.takeIf { !it.watched && it.position > 30 }
 
-    Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+    LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(28.dp), contentPadding = PaddingValues(bottom = 48.dp)) {
+    item { Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
         Poster(m)
         Column(Modifier.width(820.dp)) {
             Facts(m, d)
@@ -648,6 +719,8 @@ private fun MovieDetails(m: Meta, resumeTick: Int) {
             if (d?.progress?.watched == true) Text("✓ Watched", color = Accent, modifier = Modifier.padding(top = 8.dp))
             if (showReleases) ReleasesFor(req, Modifier.padding(top = 16.dp), autoFocus = picked)
         }
+    } }
+    if (d != null && d.related.isNotEmpty()) item(key = "related") { RelatedRow(m, d) }
     }
 }
 
@@ -668,7 +741,7 @@ private fun ShowDetails(m: Meta, resumeTick: Int) {
     var picking by remember { mutableStateOf<Episode?>(null) }
     BackHandler(enabled = picking != null) { picking = null }
     val firstEp = remember { FocusRequester() }
-    var focusedOnce by remember { mutableStateOf(pickNow != null) }
+    var focusedOnce by remember { mutableStateOf(pickNow != null || nav.returnCard != null) }
     var pending by remember { mutableStateOf<StreamRequest?>(null) }
     LaunchedEffect(nav.pick) {
         val p = nav.pick?.takeIf { it.type == "tv" && it.tmdbId == m.tmdbId && it.season != null && it.episode != null } ?: return@LaunchedEffect
@@ -676,7 +749,8 @@ private fun ShowDetails(m: Meta, resumeTick: Int) {
         season = p.season; focusedOnce = true; picking = null; pending = p
     }
     val listState = rememberLazyListState()
-    LaunchedEffect(eps, pending) {
+    RestoreRelated(d, error != null, listState) { focusedOnce = false }
+    LaunchedEffect(eps, pending, focusedOnce) {
         val p = pending
         if (p != null && eps != null && eps.isNotEmpty() && eps[0].season == p.season) {
             pending = null
@@ -685,8 +759,9 @@ private fun ShowDetails(m: Meta, resumeTick: Int) {
         }
         if (!eps.isNullOrEmpty() && !focusedOnce) { delay(60); runCatching { firstEp.requestFocus() }; focusedOnce = true }
     }
-    // The release list is the last item: bring it on screen (a LazyColumn only builds what's visible).
-    LaunchedEffect(picking) { if (picking != null) { delay(30); listState.animateScrollToItem(listState.layoutInfo.totalItemsCount - 1) } }
+    // Bring the release list on screen (a LazyColumn only builds what's visible): it's the last item but "More like this".
+    val hasRelated = !d?.related.isNullOrEmpty()
+    LaunchedEffect(picking) { if (picking != null) { delay(30); listState.animateScrollToItem((listState.layoutInfo.totalItemsCount - if (hasRelated) 2 else 1).coerceAtLeast(0)) } }
     // First unwatched episode (or the one in progress) gets initial focus, like "next up".
     val nextUp = eps?.firstOrNull { it.progress?.let { p -> !p.watched && p.position > 30 } == true }
         ?: eps?.firstOrNull { it.progress?.watched != true } ?: eps?.firstOrNull()
@@ -752,6 +827,7 @@ private fun ShowDetails(m: Meta, resumeTick: Int) {
                 }
             }
         }
+        if (d != null && hasRelated) item(key = "related") { RelatedRow(m, d) }
     }
 }
 

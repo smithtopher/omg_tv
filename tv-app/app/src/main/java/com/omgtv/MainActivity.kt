@@ -136,18 +136,21 @@ fun App(resumeTick: Int, onPlay: (Media) -> Unit) {
     val tabFocus = remember { FocusRequester() }
     LaunchedEffect(Unit) { runCatching { tabFocus.requestFocus() } }
     BackHandler(enabled = show != null && nav.detail == null) { show = null; runCatching { tabFocus.requestFocus() } }
-    BackHandler(enabled = nav.detail != null) { nav.detail = null }
-    // Back from the player's "Choose another release": that title's page, its releases listed.
-    // (returnKey is left alone, so Back from there lands on the card that started it.)
-    LaunchedEffect(ReleasePick.request) {
-        val r = ReleasePick.request ?: return@LaunchedEffect
+    BackHandler(enabled = nav.detail != null) { nav.back() }
+    // Back from the player's "Title page" or "Choose another release": that title's page, in the second
+    // case with its releases listed. (returnKey is left alone, so Back from there lands on the card
+    // that started it.)
+    LaunchedEffect(GoToTitle.request) {
+        val r = GoToTitle.request ?: return@LaunchedEffect
         // Cleared only at the end: clearing it restarts this effect, which would cancel the lookup.
-        val meta = runCatching { Api.details(r.type, r.tmdbId).meta }.getOrNull()
+        val open = nav.detail?.takeIf { it.type == r.type && it.tmdbId == r.tmdbId } // started from its page
+        val meta = open ?: runCatching { Api.details(r.type, r.tmdbId).meta }.getOrNull()
         if (meta != null) {
-            nav.pick = r // the page picks this up, also when it's the one already open
-            nav.detail = meta
+            if (r.season != null) nav.choice["season:${r.tmdbId}"] = r.season.toString()
+            if (GoToTitle.releases) nav.pick = r // the page picks this up, also when it's the one already open
+            if (open == null) nav.detail = meta
         }
-        ReleasePick.request = null
+        GoToTitle.request = null
     }
     val backdrop = remember { mutableStateOf<String?>(null) }
     // Tabs switch on focus (Plex-style), but only when the user is actually moving along the tab row.
@@ -178,7 +181,7 @@ fun App(resumeTick: Int, onPlay: (Media) -> Unit) {
         val tabDown = Modifier.focusProperties { if (TABS[tab] == "Search" && nav.detail == null) down = nav.requester(SEARCH_KEYBOARD) }
         TabRow(selectedTabIndex = tab, modifier = Modifier.padding(bottom = 16.dp).onFocusChanged { onTabs = it.hasFocus }) {
             TABS.forEachIndexed { i, label ->
-                Tab(selected = tab == i, modifier = tabDown.then(if (tab == i) Modifier.focusRequester(tabFocus) else Modifier), onFocus = { if (userMovingAlongTabs() && tab != i) { tab = i; show = null; nav.detail = null; nav.returnKey = null } }, onClick = { tab = i; show = null; nav.detail = null; nav.returnKey = null }) {
+                Tab(selected = tab == i, modifier = tabDown.then(if (tab == i) Modifier.focusRequester(tabFocus) else Modifier), onFocus = { if (userMovingAlongTabs() && tab != i) { tab = i; show = null; nav.close() } }, onClick = { tab = i; show = null; nav.close() }) {
                     Text(label, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp), style = MaterialTheme.typography.titleMedium)
                 }
             }

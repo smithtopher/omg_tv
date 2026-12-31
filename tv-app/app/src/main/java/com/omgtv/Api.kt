@@ -43,12 +43,14 @@ data class Recent(val continueWatching: List<RecentCard>, val watched: List<Rece
 data class WatchProgress(val position: Double, val duration: Double?, val watched: Boolean) {
     val fraction: Float? get() = duration?.takeIf { it > 0 }?.let { (position / it).toFloat() }
 }
+/** "Because you watched…": recommendations from this person's latest titles, and which of those they're for. */
+data class ForYou(val because: List<String>, val items: List<Meta>)
 data class CatalogRow(val title: String, val items: List<Meta>)
 data class SeasonInfo(val number: Int, val name: String, val episodes: Int, val poster: String?)
 data class Details(
     val meta: Meta, val genres: List<String>, val runtime: Int?, val tagline: String,
     val seasons: List<SeasonInfo>, val progress: WatchProgress?, val trailer: String? = null,
-    val onList: Boolean = false,
+    val onList: Boolean = false, val related: List<Meta> = emptyList(), // "More like this"
 )
 data class Episode(
     val season: Int, val episode: Int, val name: String, val overview: String, val still: String?,
@@ -248,6 +250,12 @@ object Api {
         return Recent(cards("continue"), cards("watched")).also { memo["recent"] = System.currentTimeMillis() to it }
     }
 
+    suspend fun forYou(): ForYou {
+        val j = request("GET", "/api/foryou")
+        val because = j.getJSONArray("because").let { a -> (0 until a.length()).map { a.getString(it) } }
+        return ForYou(because, j.getJSONArray("items").objects().mapNotNull { meta(it) }).also { keep("foryou", it) }
+    }
+
     suspend fun hideRecent(key: String) { request("POST", "/api/recent/hide", JSONObject().put("key", key)) }
 
     suspend fun home(): List<CatalogRow> = memoized("home") {
@@ -283,6 +291,7 @@ object Api {
             o.optIntOrNull("runtime"), o.optString("tagline"),
             o.optJSONArray("seasons")?.objects()?.map { SeasonInfo(it.getInt("number"), it.optString("name"), it.optInt("episodes"), it.optStr("poster")?.let(::abs)) } ?: emptyList(),
             progress(o.optObj("progress")), o.optStr("trailer"), o.optBoolean("onList"),
+            o.optJSONArray("related")?.objects()?.mapNotNull { meta(it) } ?: emptyList(),
         )
     }
 

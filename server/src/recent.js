@@ -1,4 +1,4 @@
-// The home screen's "Continue watching" and "Watched" rows, per person, from their progress entries.
+// The home screen's "Continue watching", "Watched" and "Because you watched" rows, per person, from their progress entries.
 //
 // One card per film, per show (its latest episode) and per library file, newest first:
 // - started but not finished -> Continue watching, resumes there;
@@ -8,6 +8,7 @@
 import * as progress from './progress.js';
 import * as tmdb from './tmdb.js';
 import * as library from './library.js';
+import * as watchlist from './watchlist.js';
 import { nextEpisode, idFor } from './streams.js';
 
 const MAX = 20;
@@ -61,6 +62,38 @@ export async function rows(owner) {
     continue: cards.filter((c) => c.row === 'continue').slice(0, MAX),
     watched: cards.filter((c) => c.row === 'watched').slice(0, MAX),
   };
+}
+
+const SEEDS = 10; // how many of the latest titles count
+const MIN_SHOWN = 4; // fewer isn't worth a row
+
+/** Watched, or far enough in to call it that: a show from its second entry, else 10 minutes. */
+const reallyWatched = (g) => g.latest.watched || g.ids.length > 1 || (g.latest.position || 0) >= 600;
+
+/**
+ * "Because you watched…": what TMDB recommends for this person's latest titles, best first. A title
+ * recommended for several of them, for a more recent one, or higher up its list, ranks higher. Leaves
+ * out what they've started (removed from the rows or not) and what's on their watch list.
+ * Returns { because: [names of the titles behind it], items }.
+ */
+export async function forYou(owner) {
+  const seen = new Set(progress.entriesOf(owner).filter((e) => e.title?.tmdbId).map(groupOf));
+  const seeds = groups(owner).filter((g) => g.latest.title.type !== 'library' && reallyWatched(g)).slice(0, SEEDS);
+  const found = await Promise.all(seeds.map((g) => tmdb.details(g.latest.title.type, g.latest.title.tmdbId).catch(() => null)));
+  const picks = new Map();
+  found.forEach((d, i) => d?.related.forEach((m, rank) => {
+    const key = `${m.type}:${m.tmdbId}`;
+    if (seen.has(key) || watchlist.has(owner, m.type, m.tmdbId)) return;
+    const p = picks.get(key) || { m, score: 0, from: [] };
+    p.score += (1 - i / (SEEDS * 2)) * (1 - rank / 40);
+    p.from.push(d.title);
+    picks.set(key, p);
+  }));
+  const best = [...picks.values()].sort((a, b) => b.score - a.score).slice(0, MAX);
+  if (best.length < MIN_SHOWN) return { because: [], items: [] };
+  const names = new Map();
+  for (const p of best) for (const t of p.from) names.set(t, (names.get(t) || 0) + 1);
+  return { because: [...names].sort((a, b) => b[1] - a[1]).slice(0, 2).map(([t]) => t), items: best.map((p) => p.m) };
 }
 
 /** Remove a card from the rows (it comes back when that title is watched again). */

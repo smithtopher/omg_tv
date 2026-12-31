@@ -127,6 +127,15 @@ with ✕ in the browser or by holding OK on the TV; it comes back if you watch i
 and "watched" marks are per person too (per account; setup-page sign-ins count as one person).
 Resume points saved before 0.8.17 were shared by everyone: they still apply until you save your own.
 
+**More like this and Because you watched** (both apps): every film's and show's page ends with a row
+of similar titles from TMDB. Home has a row of what TMDB recommends for your own latest titles,
+without those you've already started or saved to your watch list. It appears once you've watched
+something.
+
+**Title page while watching**: the **Title page** button at the top of the player (I on a keyboard; Up,
+then OK on a TV remote) goes to the page of the film or show that's playing. The card at the end of
+an episode has a **Show page** button too.
+
 **My WTF Watch List** (both apps): **+ My WTF Watch List** on a film's or show's page saves it for
 later in a row of its own on Home, each person their own list. Remove a title with ✕ in the browser,
 by holding OK on the TV, or with the same button on its page. A film leaves the list by itself once
