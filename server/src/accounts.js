@@ -162,6 +162,13 @@ export const resume = (id) => change(id, (a) => {
 });
 export const unlock = (id) => change(id, (a) => { a.fails = 0; console.log(`[accounts] unlocked ${a.email}`); });
 
+/** Parental controls: the highest rating this person may see (one of ratings.js CHOICES), or null for no limit. */
+export const setMaxRating = (id, rating) => change(id, (a) => {
+  if (rating) a.maxRating = rating;
+  else delete a.maxRating;
+  console.log(`[accounts] rating limit for ${a.email}: ${rating || 'none'}`);
+});
+
 export async function setCode(id, code) {
   const c = checkNewCode(code);
   const codeHash = await hashCode(c);

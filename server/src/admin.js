@@ -26,6 +26,7 @@ import * as metrics from './metrics.js';
 import * as maintenance from './maintenance.js';
 import * as limits from './ratelimit.js';
 import * as accounts from './accounts.js';
+import * as ratings from './ratings.js';
 import * as relay from './relay.js';
 import * as relayUsage from './relayusage.js';
 import * as passwords from './passwordmap.js';
@@ -87,6 +88,26 @@ function sessionOf(req) {
   const exp = sessions.get(m[1]);
   if (!exp || exp < Date.now()) return null;
   return m[1];
+}
+
+// "View as": the browser player as someone else sees it, opened from the People list. The key lives in
+// memory only, works while the setup page's sign-in does, and changes nothing of theirs (see
+// VIEW_AS_POST in index.js). The page asks for a new one each time it loads.
+const viewKeys = new Map(); // token -> { sid, until, device }
+const VIEW_AS_MS = 4 * 3600_000;
+function viewAs(sid, accountId) {
+  const a = accounts.get(accountId);
+  if (!a) throw Object.assign(new Error('No such account'), { status: 404 });
+  if (a.status !== 'approved') throw Object.assign(new Error(`${a.email} isn't approved, so there's nothing to see`), { status: 409 });
+  for (const [k, v] of viewKeys) if (v.until < Date.now() || !sessions.has(v.sid)) viewKeys.delete(k);
+  const token = crypto.randomBytes(24).toString('base64url');
+  viewKeys.set(token, { sid, until: Date.now() + VIEW_AS_MS, device: { id: `view-${a.id}`, name: `Setup page, viewing as ${a.email}`, accountId: a.id, viewAs: true } });
+  console.log(`[admin] viewing as ${a.email}`);
+  return { token, email: a.email };
+}
+export function viewAsDevice(token) {
+  const v = viewKeys.get(token);
+  return v && v.until > Date.now() && sessions.get(v.sid) > Date.now() ? v.device : null;
 }
 
 function newSession(req, ms = SESSION_MS) {
@@ -351,6 +372,12 @@ async function accountAction(req, id, action) {
     await accounts.setCode(id, (await body(req)).code);
     return { ok: true };
   }
+  if (action === 'rating') {
+    const max = String((await body(req)).max || '');
+    if (max && !ratings.CHOICES.includes(max)) throw Object.assign(new Error('Unknown rating'), { status: 400 });
+    accounts.setMaxRating(id, max || null);
+    return { ok: true };
+  }
   const fn = { approve: accounts.approve, suspend: accounts.suspend, resume: accounts.resume, unlock: accounts.unlock }[action];
   if (!fn) throw Object.assign(new Error('no route'), { status: 404 });
   fn(id);
@@ -528,6 +555,7 @@ export async function handle(req, res, url) {
       }), true;
     }
     const acct = route.match(/^accounts\/(\w+)(?:\/(\w+))?$/);
+    if (acct && acct[2] === 'viewas' && req.method === 'POST') return json(res, 200, viewAs(sid, acct[1])), true;
     if (acct) return json(res, 200, await accountAction(req, acct[1], acct[2])), true;
     const dev = route.match(/^devices\/(\w+)$/);
     if (dev && req.method === 'DELETE') { removeDevice(dev[1]); lastSeen.delete(dev[1]); return json(res, 200, { ok: true }), true; }

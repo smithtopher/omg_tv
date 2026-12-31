@@ -15,6 +15,8 @@ import { IMG } from './tmdb.js';
 import * as streams from './streams.js';
 import * as progress from './progress.js';
 import * as recent from './recent.js';
+import * as saved from './saved.js';
+import * as ratings from './ratings.js';
 import * as watchlist from './watchlist.js';
 import * as releases from './releases.js';
 import * as bad from './badreleases.js';
@@ -194,29 +196,50 @@ route('GET', '/api/status', async () => {
   };
 });
 
-route('GET', '/api/browse', async ({ q }) => ({
-  items: await nzb.latest({ cat: q.get('cat') || 'all', offset: Number(q.get('offset') || 0) }),
+// Parental controls (ratings.js): every route that shows or plays titles goes through one of these.
+const allowed = (req, items, titleOf) => ratings.only(progress.ownerOf(req), items, titleOf);
+const mustAllow = (req, title) => ratings.check(progress.ownerOf(req), title);
+/** What a media id (an opened stream or a library file) is, for the above. */
+const titleOfMedia = (item) => (item?.stream ? item.title : item?.meta);
+const isLimited = (req) => !!ratings.limitOf(progress.ownerOf(req));
+/** Video itself: answers and returns true when it's above this person's limit (also one set while it's playing). */
+async function refused(req, res, mediaId) {
+  if (!isLimited(req)) return false;
+  try { await mustAllow(req, titleOfMedia(streams.get(mediaId) || library.get(mediaId))); return false; } catch (e) {
+    send(res, e.status || 500, { error: e.message });
+    return true;
+  }
+}
+/** The download queue is everyone's, and only has release names: nothing for someone with a limit. */
+const notLimited = (req) => { if (isLimited(req)) throw Object.assign(new Error("Downloads aren't available on your account."), { status: 403 }); };
+
+route('GET', '/api/browse', async ({ q, req }) => ({
+  items: await allowed(req, await nzb.latest({ cat: q.get('cat') || 'all', offset: Number(q.get('offset') || 0) }), (r) => r.meta),
 }));
 
-route('GET', '/api/search', async ({ q }) => ({
-  items: await nzb.search({ q: q.get('q') || '', cat: q.get('cat') || 'all', offset: Number(q.get('offset') || 0) }),
+route('GET', '/api/search', async ({ q, req }) => ({
+  items: await allowed(req, await nzb.search({ q: q.get('q') || '', cat: q.get('cat') || 'all', offset: Number(q.get('offset') || 0) }), (r) => r.meta),
 }));
 
-route('POST', '/api/grab', async ({ body }) => {
+route('POST', '/api/grab', async ({ body, req }) => {
   const rel = nzb.getRelease(body.id);
   if (!rel) throw Object.assign(new Error('Unknown release; search again'), { status: 404 });
-  return sab.addUrl({ url: rel.link, name: rel.title, category: rel.category });
+  await mustAllow(req, rel.listedFor || rel.meta);
+  const r = await sab.addUrl({ url: rel.link, name: rel.title, category: rel.category });
+  saved.add(progress.ownerOf(req), rel.listedFor || rel.meta);
+  return r;
 });
 
-route('GET', '/api/downloads', async () => {
+route('GET', '/api/downloads', async ({ req }) => {
+  if (isLimited(req)) return { queue: { speed: '', paused: false, items: [] }, history: [] };
   const [queue, history] = await Promise.all([sab.queue(), sab.history(30)]);
   return { queue, history };
 });
-route('DELETE', '/api/downloads/(\\w+)', async ({ m, q }) => sab.remove(m[1], { deleteFiles: q.get('files') === '1' }));
-route('POST', '/api/downloads/pause', async () => sab.pauseResume(true));
-route('POST', '/api/downloads/resume', async () => sab.pauseResume(false));
+route('DELETE', '/api/downloads/(\\w+)', async ({ m, q, req }) => notLimited(req) || sab.remove(m[1], { deleteFiles: q.get('files') === '1' }));
+route('POST', '/api/downloads/pause', async ({ req }) => notLimited(req) || sab.pauseResume(true));
+route('POST', '/api/downloads/resume', async ({ req }) => notLimited(req) || sab.pauseResume(false));
 
-route('GET', '/api/library', async ({ req }) => ({ items: (await library.scan()).map((it) => streams.withPosition(it, progress.ownerOf(req))) }));
+route('GET', '/api/library', async ({ req }) => ({ items: (await allowed(req, await library.scan(), (it) => it.meta)).map((it) => streams.withPosition(it, progress.ownerOf(req))) }));
 
 function mediaOr404(id) {
   const item = streams.get(id) || library.get(id);
@@ -224,8 +247,9 @@ function mediaOr404(id) {
   return item;
 }
 
-route('GET', '/api/media/(\\w+)', async ({ m, q }) => {
+route('GET', '/api/media/(\\w+)', async ({ m, q, req }) => {
   const item = mediaOr404(m[1]);
+  await mustAllow(req, titleOfMedia(item));
   const info = await library.probe(item.path, item.size);
   const decision = library.decide(info, parseCaps(q));
   const { path: _p, stream: _s, ...pub } = item;
@@ -235,6 +259,7 @@ route('GET', '/api/media/(\\w+)', async ({ m, q }) => {
 // Start playback: returns a URL the TV should hand to ExoPlayer.
 route('POST', '/api/media/(\\w+)/play', async ({ m, q, body, req }) => {
   const item = mediaOr404(m[1]);
+  await mustAllow(req, titleOfMedia(item));
   const caps = parseCaps(q);
   const info = await library.probe(item.path, item.size);
   const decision = library.decide(info, caps, { lang: body.audioLang, index: body.audio });
@@ -283,6 +308,7 @@ route('POST', '/api/media/(\\w+)/progress', async ({ m, body, req }) => {
   // Streams save under their title, not the release, so any release resumes where you left off.
   // Each person has their own (see progress.js), with what the title is for the home screen rows.
   const s = streams.get(m[1]);
+  if (req.device?.viewAs) return { ok: true, watched, maintenance: !!maintenance.state() };
   if (!s && !library.get(m[1])) return { ok: false, watched, maintenance: !!maintenance.state() };
   const title = s ? s.title : { type: 'library' };
   progress.set(progress.ownerOf(req), s?.progressId || m[1], { position: watched ? 0 : position, duration, watched, at: Date.now(), title });
@@ -295,7 +321,7 @@ route('POST', '/api/media/(\\w+)/progress', async ({ m, body, req }) => {
 
 const withProgress = (req, type, tmdbId, extra = {}) => ({ ...extra, progress: streams.progressFor({ type, tmdbId, ...extra }, progress.ownerOf(req)) });
 
-route('GET', '/api/catalog/home', async () => {
+route('GET', '/api/catalog/home', async ({ req }) => {
   const rows = [
     ['Trending movies', 'movie', 'trending'],
     ['Trending TV', 'tv', 'trending'],
@@ -305,28 +331,31 @@ route('GET', '/api/catalog/home', async () => {
     ['Top rated films', 'movie', 'top_rated'],
     ['Top rated TV', 'tv', 'top_rated'],
   ];
-  const lists = await Promise.all(rows.map(([, t, w]) => tmdb.list(t, w).catch(() => [])));
+  const lists = await Promise.all(rows.map(([, t, w]) => ratings.listPage(progress.ownerOf(req), t, w).then((r) => r.items.slice(0, 20)).catch(() => [])));
   return { rows: rows.map(([title, type, which], i) => ({ title, type, which, items: lists[i] })).filter((r) => r.items.length) };
 });
 
-route('GET', '/api/catalog/list/(movie|tv)/(\\w+)', async ({ m, q }) => tmdb.listPage(m[1], m[2], Number(q.get('page') || 1), q.get('year') || ''));
+route('GET', '/api/catalog/list/(movie|tv)/(\\w+)', async ({ m, q, req }) => ratings.listPage(progress.ownerOf(req), m[1], m[2], Number(q.get('page') || 1), q.get('year') || ''));
 
 route('GET', '/api/catalog/genres/(movie|tv)', async ({ m }) => ({ genres: await tmdb.genres(m[1]) }));
 
-route('GET', '/api/catalog/search', async ({ q }) => ({ items: await tmdb.searchCatalog(q.get('q') || '') }));
+route('GET', '/api/catalog/search', async ({ q, req }) => ({ items: await allowed(req, await tmdb.searchCatalog(q.get('q') || '')) }));
 
 route('GET', '/api/catalog/movie/(\\d+)', async ({ m, req }) => {
+  await mustAllow(req, { type: 'movie', tmdbId: Number(m[1]) });
   const d = await tmdb.details('movie', Number(m[1]));
-  return { ...d, ...withProgress(req, 'movie', d.tmdbId), onList: watchlist.has(progress.ownerOf(req), 'movie', d.tmdbId) };
+  return { ...d, related: await allowed(req, d.related), ...withProgress(req, 'movie', d.tmdbId), onList: watchlist.has(progress.ownerOf(req), 'movie', d.tmdbId) };
 });
 
 route('GET', '/api/catalog/tv/(\\d+)', async ({ m, req }) => {
+  await mustAllow(req, { type: 'tv', tmdbId: Number(m[1]) });
   const d = await tmdb.details('tv', Number(m[1]));
-  return { ...d, onList: watchlist.has(progress.ownerOf(req), 'tv', d.tmdbId) };
+  return { ...d, related: await allowed(req, d.related), onList: watchlist.has(progress.ownerOf(req), 'tv', d.tmdbId) };
 });
 
 route('GET', '/api/catalog/tv/(\\d+)/season/(\\d+)', async ({ m, req }) => {
   const tmdbId = Number(m[1]);
+  await mustAllow(req, { type: 'tv', tmdbId });
   const eps = await tmdb.season(tmdbId, Number(m[2]));
   return { episodes: eps.map((e) => ({ ...e, ...withProgress(req, 'tv', tmdbId, { season: e.season, episode: e.episode }) })) };
 });
@@ -334,11 +363,13 @@ route('GET', '/api/catalog/tv/(\\d+)/season/(\\d+)', async ({ m, req }) => {
 // Release choices for a title (for the "pick a release" list on the TV), without those known not to
 // play. SABnzbd can still use some of them (it unpacks compressed archives), so with SABnzbd set up
 // only those whose articles are gone are left out.
-route('GET', '/api/catalog/(movie|tv)/(\\d+)/releases', async ({ m, q }) => {
+route('GET', '/api/catalog/(movie|tv)/(\\d+)/releases', async ({ m, q, req }) => {
+  await mustAllow(req, { type: m[1], tmdbId: Number(m[2]) });
   const d = await tmdb.details(m[1], Number(m[2]));
   const caps = parseCaps(q);
   const title = { type: m[1], tmdbId: d.tmdbId, season: Number(q.get('season')), episode: Number(q.get('episode')) };
   const all = m[1] === 'tv' ? await releases.forEpisode(d, title.season, title.episode, caps) : await releases.forMovie(d, caps);
+  for (const r of all) { const rel = nzb.getRelease(r.id); if (rel) rel.listedFor = { type: title.type, tmdbId: title.tmdbId }; } // for /api/grab
   const items = all.filter((r) => {
     const b = bad.get(r.id, title);
     return !b || (sab.enabled() && b.code !== 'gone');
@@ -359,21 +390,27 @@ function titleFrom(body) {
 
 // Press play: pick the best release that can be streamed, open it, return a media item to play.
 route('POST', '/api/stream/auto', async ({ q, body, req }) => {
-  const { item, tried } = await streams.auto(titleFrom(body), parseCaps(q));
+  const title = titleFrom(body);
+  await mustAllow(req, title);
+  const { item, tried } = await streams.auto(title, parseCaps(q));
   return { ...streams.withPosition(streams.publicItem(item), progress.ownerOf(req)), tried };
 });
 
 // The player is near the end of an episode: look up the next one's releases now, so "Next
 // episode" starts quickly. Answers at once; the lookup carries on in the background.
-route('POST', '/api/stream/warm', async ({ q, body }) => {
+route('POST', '/api/stream/warm', async ({ q, body, req }) => {
   const t = titleFrom(body);
+  await mustAllow(req, t);
   streams.warm(t, parseCaps(q)).catch((e) => console.warn(`[stream] warm ${streams.titleKey(t)}: ${e.message}`));
   return { ok: true };
 });
 
 // Stream one specific release.
-route('POST', '/api/stream', async ({ body, req }) =>
-  streams.withPosition(streams.publicItem(await streams.prepare(String(body.releaseId), titleFrom(body))), progress.ownerOf(req)));
+route('POST', '/api/stream', async ({ body, req }) => {
+  const title = titleFrom(body);
+  await mustAllow(req, title);
+  return streams.withPosition(streams.publicItem(await streams.prepare(String(body.releaseId), title)), progress.ownerOf(req));
+});
 
 // The home screen's "Continue watching" and "Watched" rows, for whoever is asking.
 route('GET', '/api/recent', async ({ req }) => recent.rows(progress.ownerOf(req)));
@@ -381,8 +418,15 @@ route('GET', '/api/foryou', async ({ req }) => recent.forYou(progress.ownerOf(re
 route('POST', '/api/recent/hide', async ({ body, req }) => recent.hide(progress.ownerOf(req), String(body.key || '')));
 
 // "My WTF Watch List" (watchlist.js): GET the list, POST { type, tmdbId, on } to add or remove.
-route('GET', '/api/watchlist', async ({ req }) => ({ items: await watchlist.items(progress.ownerOf(req)) }));
-route('POST', '/api/watchlist', async ({ body, req }) => watchlist.set(progress.ownerOf(req), body.type, body.tmdbId, body.on !== false));
+route('GET', '/api/watchlist', async ({ req }) => ({ items: await allowed(req, await watchlist.items(progress.ownerOf(req))) }));
+route('POST', '/api/watchlist', async ({ body, req }) => {
+  if (body.on !== false) await mustAllow(req, { type: body.type === 'tv' ? 'tv' : 'movie', tmdbId: Number(body.tmdbId) });
+  return watchlist.set(progress.ownerOf(req), body.type, body.tmdbId, body.on !== false);
+});
+
+// "View as" (admin.js) may play things, but not change anything: what isn't listed here is refused,
+// and progress and saved titles aren't kept.
+const VIEW_AS_POST = /^\/api\/(stream(\/auto|\/warm)?|media\/\w+\/(play|progress)|hls\/\w+)$/;
 
 // ---- server -------------------------------------------------------------
 const server = http.createServer(async (req, res) => {
@@ -398,7 +442,8 @@ const server = http.createServer(async (req, res) => {
   // Everything the TV uses needs the token it got when pairing.
   if ((p.startsWith('/api/') || p.startsWith('/media/') || p.startsWith('/hls/') || p.startsWith('/download/'))) {
     const ip = clientIp(req);
-    let device = deviceForToken(req.headers['x-token'] || url.searchParams.get('token'));
+    const key = req.headers['x-token'] || url.searchParams.get('token');
+    let device = deviceForToken(key) || admin.viewAsDevice(key);
     // The server's own key is only for ffmpeg/ffprobe reading a source over loopback.
     const internal = !!device?.internal;
     if (internal && !/^(127\.|::1$|::ffff:127\.)/.test(ip)) device = null;
@@ -412,6 +457,9 @@ const server = http.createServer(async (req, res) => {
     if (device.accountId && accounts.get(device.accountId)?.status !== 'approved') {
       const wait = limits.unauthorised.take(ip);
       return wait ? tooMany(res, wait) : send(res, 403, { error: 'This account is suspended. Ask the server\'s owner.', suspended: true });
+    }
+    if (device.viewAs && !['GET', 'HEAD'].includes(req.method) && !VIEW_AS_POST.test(p)) {
+      return send(res, 403, { error: 'You\'re viewing as someone else, so changes are switched off.' });
     }
     // ffmpeg/ffprobe reading a source isn't a viewer.
     if (!internal) {
@@ -434,8 +482,9 @@ const server = http.createServer(async (req, res) => {
     return wait ? tooMany(res, wait) : serveImage(req, res, m[1], m[2]);
   }
   if ((m = p.match(/^\/media\/(\w+)\/file(\.\w+)?$/))) {
-    if (req.method === 'GET') activity.request(req, res, m[1], 'direct play');
     const s = streams.get(m[1]);
+    if (await refused(req, res, m[1])) return;
+    if (req.method === 'GET') activity.request(req, res, m[1], 'direct play');
     if (s) return serveSource(req, res, s.stream, MIME[`.${s.container}`] || 'application/octet-stream');
     const item = library.get(m[1]);
     return item ? serveFile(req, res, item.path) : send(res, 404, { error: 'not found' });
@@ -449,6 +498,7 @@ const server = http.createServer(async (req, res) => {
     let item;
     try {
       item = await streams.forDownload(m[1]);
+      if (item) await mustAllow(req, item.title);
     } catch (e) {
       console.warn(`[download] ${m[1]}: ${e.message}`);
       return send(res, e.status || 502, { error: e.message });
@@ -458,12 +508,14 @@ const server = http.createServer(async (req, res) => {
       downloading.set(key, (downloading.get(key) || 0) + 1);
       res.on('close', () => { const n = downloading.get(key) - 1; if (n > 0) downloading.set(key, n); else downloading.delete(key); });
       activity.request(req, res, item.id, 'download');
+      if (req.device && !req.device.viewAs) saved.add(progress.ownerOf(req), item.title);
       if (!req.headers.range) console.log(`[download] ${item.release} (${(item.size / 1e9).toFixed(2)} GB) to ${req.device?.name || 'a device'}`);
     }
     return serveSource(req, res, item.stream, MIME[`.${item.container}`] || 'application/octet-stream', { filename: item.saveAs, missing: item.missing });
   }
   if ((m = p.match(/^\/hls\/(\w+)\/([\w.-]+)$/))) {
     const info = hls.info(m[1]);
+    if (info && await refused(req, res, info.mediaId)) return;
     if (info) activity.request(req, res, info.mediaId, info.mode);
     const f = hls.filePath(m[1], m[2]);
     return f ? serveFile(req, res, f) : send(res, 404, { error: 'session gone' });
@@ -520,6 +572,7 @@ if (process.env.DISCOVERY !== 'off' && !LOOPBACK_ONLY) {
 }
 
 geoip.refresh();
+saved.backfill(activity.readHistory()).catch((e) => console.warn(`[saved] ${e.message}`));
 
 const shutdown = () => {
   notify.stopping();

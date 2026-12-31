@@ -87,6 +87,22 @@ Under **People** you can also suspend someone (their devices stop at once, cutti
 playing, and work again when you resume them), give them a new code, unlock them after too many
 wrong codes, or delete them (their devices are unpaired, and they'd have to ask again).
 
+**View as** next to someone under **People** opens the browser player in a new tab as that person sees it:
+their Home rows, recommendations, watch list and resume points. You can look around and play things, but
+nothing is saved to their account, and changing their lists is switched off. Settings kept in their own
+browser (subtitles, recent searches) can't be shown. It works while you're signed in to the setup page.
+
+**Parental controls:** next to each person you can choose the highest rating they may see: G, PG,
+PG-13 or R (the default is no limit). It covers everything they see and play, on TVs and in browsers:
+Home, lists, search, recommendations, their watch list, the library, releases and downloads.
+
+- US film ratings are used. US TV ratings are matched to them (TV-Y and TV-G as G; TV-Y7 and TV-PG
+  as PG; TV-14 as PG-13; TV-MA as R), and titles without a US rating go by their British, Irish,
+  Australian, German or Dutch one. If a title has several US ratings, the strictest counts.
+- With a limit, titles without any rating are hidden too, and so is the download queue.
+- NC-17 is only shown without a limit. Ratings come from TMDB.
+- The limit belongs to the account, so someone could still sign in with another person's email and code.
+
 - Each address can make 2 requests a day (mistakes in the form don't count), and at most 50 can
   wait for approval at once. The page answers the same whether or not an email already has an
   account.
@@ -129,8 +145,9 @@ Resume points saved before 0.8.17 were shared by everyone: they still apply unti
 
 **More like this and Because you watched** (both apps): every film's and show's page ends with a row
 of similar titles from TMDB. Home has a row of what TMDB recommends for your own latest titles,
-without those you've already started or saved to your watch list. It appears once you've watched
-something.
+without those you've already started, downloaded or put on your watch list. Titles you saved to your
+device or sent to SABnzbd count too, a little less than ones you watched. (Downloads made by your own
+SABnzbd, also through the Usenet relay, don't.) It appears once there's something to go on.
 
 **Title page while watching**: the **Title page** button at the top of the player (I on a keyboard; Up,
 then OK on a TV remote) goes to the page of the film or show that's playing. The card at the end of

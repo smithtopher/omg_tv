@@ -9,6 +9,8 @@ import * as progress from './progress.js';
 import * as tmdb from './tmdb.js';
 import * as library from './library.js';
 import * as watchlist from './watchlist.js';
+import * as saved from './saved.js';
+import * as ratings from './ratings.js';
 import { nextEpisode, idFor } from './streams.js';
 
 const MAX = 20;
@@ -57,14 +59,17 @@ async function card(owner, g) {
 export async function rows(owner) {
   // Library files are only known after a scan (none yet since the server started).
   if (groups(owner).some((g) => g.latest.title.type === 'library' && !library.get(g.latest.id))) await library.scan().catch(() => {});
-  const cards = (await Promise.all(groups(owner).slice(0, MAX * 3).map((g) => card(owner, g).catch(() => null)))).filter(Boolean);
+  // With a rating limit (ratings.js), what's above it is left out, also when it was watched before.
+  const visible = await ratings.only(owner, groups(owner).slice(0, MAX * 3), (g) => (g.latest.title.type === 'library' ? library.get(g.latest.id)?.meta : g.latest.title));
+  const cards = (await Promise.all(visible.map((g) => card(owner, g).catch(() => null)))).filter(Boolean);
   return {
     continue: cards.filter((c) => c.row === 'continue').slice(0, MAX),
     watched: cards.filter((c) => c.row === 'watched').slice(0, MAX),
   };
 }
 
-const SEEDS = 10; // how many of the latest titles count
+const SEEDS = 10; // how many of the latest titles count (watched ones, and as many saved ones)
+const SAVED_WEIGHT = 0.6; // people don't always watch what they download
 const MIN_SHOWN = 4; // fewer isn't worth a row
 
 /** Watched, or far enough in to call it that: a show from its second entry, else 10 minutes. */
@@ -73,27 +78,41 @@ const reallyWatched = (g) => g.latest.watched || g.ids.length > 1 || (g.latest.p
 /**
  * "Because you watched…": what TMDB recommends for this person's latest titles, best first. A title
  * recommended for several of them, for a more recent one, or higher up its list, ranks higher. Leaves
- * out what they've started (removed from the rows or not) and what's on their watch list.
- * Returns { because: [names of the titles behind it], items }.
+ * out what they've started (removed from the rows or not), saved, or put on their watch list.
+ * Returns { because: [names of the titles behind it], how: 'watched' | 'saved' | 'watched or saved'
+ * (what they did with those), items }.
  */
 export async function forYou(owner) {
-  const seen = new Set(progress.entriesOf(owner).filter((e) => e.title?.tmdbId).map(groupOf));
-  const seeds = groups(owner).filter((g) => g.latest.title.type !== 'library' && reallyWatched(g)).slice(0, SEEDS);
-  const found = await Promise.all(seeds.map((g) => tmdb.details(g.latest.title.type, g.latest.title.tmdbId).catch(() => null)));
+  const started = progress.entriesOf(owner).filter((e) => e.title?.tmdbId);
+  const saves = saved.listOf(owner);
+  const keyOf = (t) => `${t.type}:${t.tmdbId}`;
+  const seen = new Set([...started.map(groupOf), ...saves.map(keyOf)]);
+  const watched = groups(owner).filter((g) => g.latest.title.type !== 'library' && reallyWatched(g)).map((g) => g.latest.title);
+  // Not what already counts as watched, nor what was removed from the rows.
+  const not = new Set([...watched.map(keyOf), ...started.filter((e) => e.hidden).map(groupOf)]);
+  const all = [
+    ...watched.slice(0, SEEDS).map((t, i) => ({ t, i, how: 'watched', weight: 1 })),
+    ...saves.filter((t) => !not.has(keyOf(t))).slice(0, SEEDS).map((t, i) => ({ t, i, how: 'saved', weight: SAVED_WEIGHT })),
+  ];
+  const seeds = await ratings.only(owner, all, (s) => s.t);
+  const found = await Promise.all(seeds.map((s) => tmdb.details(s.t.type, s.t.tmdbId).catch(() => null)));
   const picks = new Map();
-  found.forEach((d, i) => d?.related.forEach((m, rank) => {
-    const key = `${m.type}:${m.tmdbId}`;
+  found.forEach((d, n) => d?.related.forEach((m, rank) => {
+    const key = keyOf(m);
     if (seen.has(key) || watchlist.has(owner, m.type, m.tmdbId)) return;
     const p = picks.get(key) || { m, score: 0, from: [] };
-    p.score += (1 - i / (SEEDS * 2)) * (1 - rank / 40);
-    p.from.push(d.title);
+    p.score += seeds[n].weight * (1 - seeds[n].i / (SEEDS * 2)) * (1 - rank / 40);
+    p.from.push(n);
     picks.set(key, p);
   }));
-  const best = [...picks.values()].sort((a, b) => b.score - a.score).slice(0, MAX);
-  if (best.length < MIN_SHOWN) return { because: [], items: [] };
-  const names = new Map();
-  for (const p of best) for (const t of p.from) names.set(t, (names.get(t) || 0) + 1);
-  return { because: [...names].sort((a, b) => b[1] - a[1]).slice(0, 2).map(([t]) => t), items: best.map((p) => p.m) };
+  const ranked = [...picks.values()].sort((a, b) => b.score - a.score).slice(0, MAX * 4);
+  const best = (await ratings.only(owner, ranked, (p) => p.m)).slice(0, MAX);
+  if (best.length < MIN_SHOWN) return { because: [], how: 'watched', items: [] };
+  const count = new Map(); // seed -> how many of these it's behind
+  for (const p of best) for (const n of p.from) count.set(n, (count.get(n) || 0) + seeds[n].weight);
+  const top = [...count].sort((a, b) => b[1] - a[1]).slice(0, 2).map(([n]) => n);
+  const how = [...new Set(top.map((n) => seeds[n].how))].sort().reverse().join(' or ');
+  return { because: top.map((n) => found[n].title), how, items: best.map((p) => p.m) };
 }
 
 /** Remove a card from the rows (it comes back when that title is watched again). */

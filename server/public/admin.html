@@ -35,6 +35,11 @@
   .row { display: grid; gap: 10px; grid-template-columns: 1fr 1fr }
   .row3 { display: grid; gap: 10px; grid-template-columns: 2fr 1fr 1fr }
   @media (max-width: 640px) { .row, .row3 { grid-template-columns: 1fr } }
+  @media (max-width: 640px) {
+    #people tr, #pending tr { display: block; padding: 10px 0 }
+    #people td, #pending td { display: block; width: auto; padding: 2px 0; text-align: left; white-space: normal }
+    #people td > button, #people td > select, #pending td > button, #pending td > select { margin: 6px 6px 0 0 }
+  }
   button { font: inherit; border-radius: 8px; padding: 8px 14px; cursor: pointer; border: 1px solid var(--line); background: var(--panel2); color: var(--fg) }
   button:hover { border-color: var(--acc) }
   button.primary { background: var(--acc); border-color: var(--acc); color: #1a0d00; font-weight: 600 }
@@ -139,6 +144,7 @@
       </div>
       <p style="margin:14px 0 6px"><b>Approved</b></p>
       <table class="devices"><tbody id="people"></tbody></table>
+      <p class="muted" style="margin:10px 0 0">The rating limit applies to everything someone sees and plays, on TVs and in browsers. With a limit, titles without any age rating are hidden too.</p>
       <div class="actions" style="margin-top:6px"><span class="msg" id="peopleMsg"></span></div>
     </section>
 
@@ -655,6 +661,26 @@ $('badClear').onclick = (e) => busy(e.target, async () => {
   try { await loadBad(await api('bad-releases', { method: 'DELETE' })); say('badMsg', 'Done', true); } catch (err) { say('badMsg', err.message, false); }
 });
 
+// Parental controls: the highest rating someone may see.
+const RATINGS = [['', 'No limit'], ['R', 'Up to R'], ['PG-13', 'Up to PG-13'], ['PG', 'Up to PG'], ['G', 'G only']];
+function ratingSelect(a) {
+  const s = document.createElement('select');
+  s.style.width = 'auto';
+  s.title = `Age rating limit for ${a.email}`;
+  s.setAttribute('aria-label', s.title);
+  s.append(...RATINGS.map(([v, label]) => new Option(label, v, false, v === (a.maxRating || ''))));
+  s.onchange = async () => {
+    s.disabled = true;
+    try {
+      await act(a, 'rating', { body: { max: s.value } });
+      say('peopleMsg', s.value ? `${a.email} now only sees titles rated ${s.value === 'G' ? 'G' : `up to ${s.value}`}` : `No rating limit for ${a.email}`, true);
+    } catch (err) { say('peopleMsg', err.message, false); }
+    s.blur();
+    await loadPeople().catch(() => {});
+  };
+  return s;
+}
+
 async function loadPeople() {
   const { accounts } = await api('accounts');
   const pending = accounts.filter((a) => a.status === 'pending').sort((a, b) => a.requested - b.requested);
@@ -667,6 +693,7 @@ async function loadPeople() {
     const tr = document.createElement('tr');
     tr.innerHTML = `<td><b>${esc(a.email)}</b></td><td class="muted">asked ${esc(ago(a.requested))} from ${esc(a.location || 'unknown location')} <span class="sub">${esc(a.ip || '')}</span></td><td></td>`;
     tr.lastChild.append(
+      ratingSelect(a),
       btn('Approve', () => act(a, 'approve'), true),
       btn('Decline', () => confirm(`Decline ${a.email}? They may ask again.`) ? act(a, 'decline') : false),
     );
@@ -679,7 +706,12 @@ async function loadPeople() {
     const seen = a.lastSeen ? `seen ${ago(a.lastSeen)}` : 'not seen since the server started';
     tr.innerHTML = `<td><b>${esc(a.email)}</b> ${pills}</td><td class="muted">since ${esc(day(a.decided || a.requested))} · ${a.devices} device${a.devices === 1 ? '' : 's'}${a.devices ? ' · ' + esc(seen) : ''}</td><td></td>`;
     tr.lastChild.append(
+      ratingSelect(a),
       a.locked ? btn('Unlock', () => act(a, 'unlock')) : '',
+      a.status === 'approved' ? Object.assign(document.createElement('button'), {
+        textContent: 'View as', title: 'Open the browser player as this person sees it, in a new tab. Nothing of theirs is changed.',
+        onclick: () => window.open(`/watch?viewas=${a.id}`, '_blank', 'noopener'),
+      }) : '',
       a.status === 'suspended'
         ? btn('Resume', () => act(a, 'resume'))
         : btn('Suspend', () => confirm(`Suspend ${a.email}? Their devices stop working at once, cutting off anything playing, until you resume them.`) ? act(a, 'suspend') : false),
@@ -698,6 +730,7 @@ async function loadPeople() {
   $('people').replaceChildren(...rows);
 }
 setInterval(() => {
+  if (document.activeElement?.matches?.('#people select, #pending select')) return; // someone's choosing
   if (!document.hidden && !$('app').classList.contains('hide')) loadPeople().catch(() => {});
 }, 30000);
 

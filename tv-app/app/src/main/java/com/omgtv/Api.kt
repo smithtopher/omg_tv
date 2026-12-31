@@ -43,8 +43,8 @@ data class Recent(val continueWatching: List<RecentCard>, val watched: List<Rece
 data class WatchProgress(val position: Double, val duration: Double?, val watched: Boolean) {
     val fraction: Float? get() = duration?.takeIf { it > 0 }?.let { (position / it).toFloat() }
 }
-/** "Because you watched…": recommendations from this person's latest titles, and which of those they're for. */
-data class ForYou(val because: List<String>, val items: List<Meta>)
+/** "Because you watched…": recommendations from this person's latest titles, which of those they're for, and `how` (watched, saved). */
+data class ForYou(val because: List<String>, val items: List<Meta>, val how: String = "watched")
 data class CatalogRow(val title: String, val items: List<Meta>)
 data class SeasonInfo(val number: Int, val name: String, val episodes: Int, val poster: String?)
 data class Details(
@@ -253,7 +253,7 @@ object Api {
     suspend fun forYou(): ForYou {
         val j = request("GET", "/api/foryou")
         val because = j.getJSONArray("because").let { a -> (0 until a.length()).map { a.getString(it) } }
-        return ForYou(because, j.getJSONArray("items").objects().mapNotNull { meta(it) }).also { keep("foryou", it) }
+        return ForYou(because, j.getJSONArray("items").objects().mapNotNull { meta(it) }, j.optString("how").ifEmpty { "watched" }).also { keep("foryou", it) }
     }
 
     suspend fun hideRecent(key: String) { request("POST", "/api/recent/hide", JSONObject().put("key", key)) }

@@ -119,6 +119,29 @@ export async function episode(tvId, season, ep) {
   });
 }
 
+const CERT_TTL = 30 * 24 * 3600_000;
+/** A title's age ratings, { country: [ratings] } (for ratings.js). Throws when TMDB can't be reached. */
+export async function certifications(type, id) {
+  const key = `cert:${type}:${id}`;
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < (Object.keys(hit.by).length ? CERT_TTL : NEG_TTL)) return hit.by;
+  if (inflight.has(key)) return inflight.get(key);
+  const p = (async () => {
+    const r = await get(type === 'tv' ? `/tv/${Number(id)}/content_ratings` : `/movie/${Number(id)}/release_dates`);
+    const by = {};
+    for (const c of r?.results || []) {
+      if (!CERT_COUNTRIES.has(c.iso_3166_1)) continue;
+      const all = [...new Set(type === 'tv' ? [c.rating] : (c.release_dates || []).map((d) => d.certification))].filter(Boolean);
+      if (all.length) by[c.iso_3166_1] = [...(by[c.iso_3166_1] || []), ...all]; // (a country can be listed twice)
+    }
+    cache.set(key, { by, at: Date.now() });
+    return by;
+  })().finally(() => inflight.delete(key));
+  inflight.set(key, p);
+  return p;
+}
+const CERT_COUNTRIES = new Set(['US', 'GB', 'IE', 'AU', 'DE', 'NL']); // the ones ratings.js knows
+
 // ---- catalog (browse TMDB directly, not just what's on the indexer) ------------------
 
 const listCache = new Map(); // short-lived: trending/popular change daily
@@ -179,28 +202,32 @@ export function yearRange(year) {
   return [`${from}-01-01`, end < today ? end : today];
 }
 
+/** Can TMDB leave out titles above a rating in this list? Films only, and not in its own trending / in-cinemas lists. */
+export const canFilterRating = (type, which, year) => type === 'movie' && (/^g\d+$/.test(which) || !!year || which === 'popular' || which === 'top_rated');
+
 /**
  * One page of a list: `which` is a named list (trending, popular, ...) or `g<genre id>`: that genre,
  * most popular first. `year` (see yearRange) narrows any of them to titles first released then: the
  * named lists turn into the most popular titles of those years (Top rated: the best rated), since
  * TMDB's trending and in-cinemas lists can't be filtered. Returns { items, more } where `more` says
- * whether a next page exists.
+ * whether a next page exists. `maxRating` (a US film rating) only where canFilterRating says so.
  */
-export async function listPage(type, which, page = 1, year = '') {
+export async function listPage(type, which, page = 1, year = '', maxRating = null) {
   need();
   page = Math.min(Math.max(1, Math.floor(page) || 1), MAX_PAGE);
   const g = /^g(\d+)$/.exec(which);
   const range = yearRange(year);
   if (!g && !LISTS[`${type}:${which}`]) throw Object.assign(new Error(`unknown list ${type}/${which}`), { status: 404 });
-  const discover = g || range;
+  const discover = g || range || maxRating;
   const p = discover ? `/discover/${type}` : LISTS[`${type}:${which}`];
-  return fresh(`${type}:${which}:${year}:${page}`, 3600_000, async () => {
+  return fresh(`${type}:${which}:${year}:${page}:${maxRating || ''}`, 3600_000, async () => {
     let params = { page };
     if (discover) {
       // A minimum vote count keeps out the unknowns that discover otherwise ranks high.
       const best = which === 'top_rated';
       params = { sort_by: best ? 'vote_average.desc' : 'popularity.desc', 'vote_count.gte': best ? 300 : 50, include_adult: 'false', page };
       if (g) params.with_genres = g[1];
+      if (maxRating) Object.assign(params, { certification_country: 'US', 'certification.gte': 'G', 'certification.lte': maxRating });
       if (range) {
         const field = type === 'movie' ? 'primary_release_date' : 'first_air_date';
         params[`${field}.gte`] = range[0];

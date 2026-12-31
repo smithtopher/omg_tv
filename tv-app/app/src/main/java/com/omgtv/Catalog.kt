@@ -256,7 +256,7 @@ fun HomeScreen(resumeTick: Int, onPlay: (Media) -> Unit) {
                 forYou?.takeIf { it.items.isNotEmpty() }?.let { f ->
                     item(key = "foryou") {
                         Column {
-                            RowTitle("Because you watched ${f.because.joinToString(" and ")}")
+                            RowTitle("Because you ${f.how} ${f.because.joinToString(" and ")}")
                             PosterRow(f.items, "home:foryou")
                         }
                     }
@@ -403,7 +403,7 @@ fun CatalogScreen(type: String) {
                 error = null
                 busy = false
                 // Nothing new on this page (all repeats): the grid didn't grow, so ask again ourselves.
-                if (next.more && next.items.size == cur?.items?.size) loadNext()
+                if (next.more && next.items.size == cur?.items.orEmpty().size) loadNext()
             } catch (e: Exception) {
                 error = e.message ?: e.toString()
                 busy = false

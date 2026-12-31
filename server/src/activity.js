@@ -30,7 +30,7 @@ function deviceOf(device) {
   return {
     id: device.id,
     name: (getSettings().devices || []).find((d) => d.id === device.id)?.name || device.name,
-    email: device.accountId ? accounts.get(device.accountId)?.email || null : null,
+    email: device.accountId && !device.viewAs ? accounts.get(device.accountId)?.email || null : null,
   };
 }
 
@@ -132,7 +132,7 @@ export function flush() {
   plays.clear();
 }
 
-function readHistory() {
+export function readHistory() {
   try {
     const cutoff = Date.now() - KEEP_MS;
     return fs.readFileSync(HISTORY, 'utf8').split('\n').filter(Boolean)
