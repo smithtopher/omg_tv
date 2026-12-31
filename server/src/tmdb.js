@@ -61,6 +61,7 @@ function shape(r, type) {
     rating: r.vote_average ? Math.round(r.vote_average * 10) / 10 : null,
     poster: img(r.poster_path, 'w342'),
     backdrop: img(r.backdrop_path, 'w1280'),
+    lang: r.original_language || null,
   };
 }
 
@@ -202,31 +203,35 @@ export function yearRange(year) {
   return [`${from}-01-01`, end < today ? end : today];
 }
 
-/** Can TMDB leave out titles above a rating in this list? Films only, and not in its own trending / in-cinemas lists. */
-export const canFilterRating = (type, which, year) => type === 'movie' && (/^g\d+$/.test(which) || !!year || which === 'popular' || which === 'top_rated');
+/** Can TMDB filter this list (by language, and films by rating)? Not its own trending / in-cinemas / on-the-air lists. */
+export const canFilter = (which, year) => /^g\d+$/.test(which) || !!year || which === 'popular' || which === 'top_rated';
 
 /**
  * One page of a list: `which` is a named list (trending, popular, ...) or `g<genre id>`: that genre,
  * most popular first. `year` (see yearRange) narrows any of them to titles first released then: the
  * named lists turn into the most popular titles of those years (Top rated: the best rated), since
  * TMDB's trending and in-cinemas lists can't be filtered. Returns { items, more } where `more` says
- * whether a next page exists. `maxRating` (a US film rating) only where canFilterRating says so.
+ * whether a next page exists. `maxRating` (a US film rating, films only) and `langs`
+ * (original languages) turn a named list into a filtered one, as `year` does: see canFilter.
  */
-export async function listPage(type, which, page = 1, year = '', maxRating = null) {
+export async function listPage(type, which, page = 1, year = '', { maxRating = null, langs = null } = {}) {
   need();
   page = Math.min(Math.max(1, Math.floor(page) || 1), MAX_PAGE);
   const g = /^g(\d+)$/.exec(which);
   const range = yearRange(year);
   if (!g && !LISTS[`${type}:${which}`]) throw Object.assign(new Error(`unknown list ${type}/${which}`), { status: 404 });
-  const discover = g || range || maxRating;
+  const discover = g || range || maxRating || langs;
   const p = discover ? `/discover/${type}` : LISTS[`${type}:${which}`];
-  return fresh(`${type}:${which}:${year}:${page}:${maxRating || ''}`, 3600_000, async () => {
+  return fresh(`${type}:${which}:${year}:${page}:${maxRating || ''}:${langs || ''}`, 3600_000, async () => {
     let params = { page };
     if (discover) {
       // A minimum vote count keeps out the unknowns that discover otherwise ranks high.
+      // (Lower for other languages than English, whose titles get far fewer votes.)
       const best = which === 'top_rated';
-      params = { sort_by: best ? 'vote_average.desc' : 'popularity.desc', 'vote_count.gte': best ? 300 : 50, include_adult: 'false', page };
+      const few = langs && !langs.includes('en');
+      params = { sort_by: best ? 'vote_average.desc' : 'popularity.desc', 'vote_count.gte': best ? (few ? 50 : 300) : few ? 10 : 50, include_adult: 'false', page };
       if (g) params.with_genres = g[1];
+      if (langs) params.with_original_language = langs.join('|');
       if (maxRating) Object.assign(params, { certification_country: 'US', 'certification.gte': 'G', 'certification.lte': maxRating });
       if (range) {
         const field = type === 'movie' ? 'primary_release_date' : 'first_air_date';

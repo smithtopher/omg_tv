@@ -6,6 +6,7 @@
 // other countries' are matched to it by age. Whoever has a limit never gets titles without any
 // rating, or whose rating can't be checked right now.
 import * as accounts from './accounts.js';
+import * as languages from './languages.js';
 import * as tmdb from './tmdb.js';
 
 const LEVEL = { G: 1, PG: 2, 'PG-13': 3, R: 4 }; // NC-17 (5) only without a limit
@@ -57,31 +58,34 @@ export async function check(owner, title) {
   if (!ok) throw Object.assign(new Error("This title isn't available on your account (age rating)."), { status: 403 });
 }
 
-const PAGES = 3; // of TMDB's, for one of ours, where TMDB can't filter by rating itself
+const PAGES = 3; // of TMDB's, for one of ours, where TMDB can't filter itself
 
-/** tmdb.listPage for this person. */
+/** tmdb.listPage for this person: within their rating limit and in their language. */
 export async function listPage(owner, type, which, page = 1, year = '') {
   const limit = limitOf(owner);
-  if (!limit) return tmdb.listPage(type, which, page, year);
+  const langs = languages.codesOf(owner);
+  if (!limit && !langs) return tmdb.listPage(type, which, page, year);
   page = Math.max(1, Math.floor(page) || 1);
   // Installed TV apps stop at an empty first page, so look further for something to show. Later
   // pages then repeat titles, which the players skip.
-  let r = await oneOfOurs(owner, limit, type, which, page, year);
-  for (let i = 1; !r.items.length && r.more && i < 4; i++) r = await oneOfOurs(owner, limit, type, which, page + i, year);
+  let r = await oneOfOurs(owner, limit, langs, type, which, page, year);
+  for (let i = 1; !r.items.length && r.more && i < 4; i++) r = await oneOfOurs(owner, limit, langs, type, which, page + i, year);
   return r;
 }
-async function oneOfOurs(owner, limit, type, which, page, year) {
-  const filtered = tmdb.canFilterRating(type, which, year);
-  const n = filtered ? 1 : PAGES;
+async function oneOfOurs(owner, limit, langs, type, which, page, year) {
+  // TMDB's trending list is nearly all English: for other languages, the most popular titles instead.
+  const can = tmdb.canFilter(which, year) || (which === 'trending' && langs && !langs.includes('en'));
+  const by = can ? { langs, maxRating: type === 'movie' ? limit : null } : {};
+  const n = (limit && !by.maxRating) || (langs && !by.langs) ? PAGES : 1;
   const from = (page - 1) * n + 1;
   const seen = new Set();
   const items = [];
   let more = false;
   for (let p = from; p < from + n && p <= tmdb.MAX_PAGE; p++) {
-    const r = await tmdb.listPage(type, which, p, year, filtered ? limit : null);
+    const r = await tmdb.listPage(type, which, p, year, by);
     for (const x of r.items) if (!seen.has(x.tmdbId)) { seen.add(x.tmdbId); items.push(x); }
     more = r.more;
     if (!more) break;
   }
-  return { items: await only(owner, items), more: more && from + n <= tmdb.MAX_PAGE };
+  return { items: await only(owner, languages.only(owner, items)), more: more && from + n <= tmdb.MAX_PAGE };
 }

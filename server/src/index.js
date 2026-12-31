@@ -17,6 +17,7 @@ import * as progress from './progress.js';
 import * as recent from './recent.js';
 import * as saved from './saved.js';
 import * as ratings from './ratings.js';
+import * as languages from './languages.js';
 import * as watchlist from './watchlist.js';
 import * as releases from './releases.js';
 import * as bad from './badreleases.js';
@@ -198,6 +199,8 @@ route('GET', '/api/status', async () => {
 
 // Parental controls (ratings.js): every route that shows or plays titles goes through one of these.
 const allowed = (req, items, titleOf) => ratings.only(progress.ownerOf(req), items, titleOf);
+/** The same for finding new titles, which also keeps to the person's language (languages.js). */
+const suggested = (req, items) => allowed(req, languages.only(progress.ownerOf(req), items));
 const mustAllow = (req, title) => ratings.check(progress.ownerOf(req), title);
 /** What a media id (an opened stream or a library file) is, for the above. */
 const titleOfMedia = (item) => (item?.stream ? item.title : item?.meta);
@@ -332,25 +335,27 @@ route('GET', '/api/catalog/home', async ({ req }) => {
     ['Top rated TV', 'tv', 'top_rated'],
   ];
   const lists = await Promise.all(rows.map(([, t, w]) => ratings.listPage(progress.ownerOf(req), t, w).then((r) => r.items.slice(0, 20)).catch(() => [])));
-  return { rows: rows.map(([title, type, which], i) => ({ title, type, which, items: lists[i] })).filter((r) => r.items.length) };
+  return { rows: rows.map(([title, type, which], i) => ({ title, type, which, items: lists[i] })).filter((r, i, all) => r.items.length
+    // Trending is the same as Popular for languages TMDB has no trending list of (ratings.js).
+    && !all.slice(0, i).some((o) => o.type === r.type && o.items.map((x) => x.tmdbId).join() === r.items.map((x) => x.tmdbId).join())) };
 });
 
 route('GET', '/api/catalog/list/(movie|tv)/(\\w+)', async ({ m, q, req }) => ratings.listPage(progress.ownerOf(req), m[1], m[2], Number(q.get('page') || 1), q.get('year') || ''));
 
 route('GET', '/api/catalog/genres/(movie|tv)', async ({ m }) => ({ genres: await tmdb.genres(m[1]) }));
 
-route('GET', '/api/catalog/search', async ({ q, req }) => ({ items: await allowed(req, await tmdb.searchCatalog(q.get('q') || '')) }));
+route('GET', '/api/catalog/search', async ({ q, req }) => ({ items: await suggested(req, await tmdb.searchCatalog(q.get('q') || '')) }));
 
 route('GET', '/api/catalog/movie/(\\d+)', async ({ m, req }) => {
   await mustAllow(req, { type: 'movie', tmdbId: Number(m[1]) });
   const d = await tmdb.details('movie', Number(m[1]));
-  return { ...d, related: await allowed(req, d.related), ...withProgress(req, 'movie', d.tmdbId), onList: watchlist.has(progress.ownerOf(req), 'movie', d.tmdbId) };
+  return { ...d, related: await suggested(req, d.related), ...withProgress(req, 'movie', d.tmdbId), onList: watchlist.has(progress.ownerOf(req), 'movie', d.tmdbId) };
 });
 
 route('GET', '/api/catalog/tv/(\\d+)', async ({ m, req }) => {
   await mustAllow(req, { type: 'tv', tmdbId: Number(m[1]) });
   const d = await tmdb.details('tv', Number(m[1]));
-  return { ...d, related: await allowed(req, d.related), onList: watchlist.has(progress.ownerOf(req), 'tv', d.tmdbId) };
+  return { ...d, related: await suggested(req, d.related), onList: watchlist.has(progress.ownerOf(req), 'tv', d.tmdbId) };
 });
 
 route('GET', '/api/catalog/tv/(\\d+)/season/(\\d+)', async ({ m, req }) => {

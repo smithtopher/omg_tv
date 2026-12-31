@@ -11,6 +11,7 @@ import * as library from './library.js';
 import * as watchlist from './watchlist.js';
 import * as saved from './saved.js';
 import * as ratings from './ratings.js';
+import * as languages from './languages.js';
 import { nextEpisode, idFor } from './streams.js';
 
 const MAX = 20;
@@ -105,7 +106,7 @@ export async function forYou(owner) {
     p.from.push(n);
     picks.set(key, p);
   }));
-  const ranked = [...picks.values()].sort((a, b) => b.score - a.score).slice(0, MAX * 4);
+  const ranked = languages.only(owner, [...picks.values()], (p) => p.m).sort((a, b) => b.score - a.score).slice(0, MAX * 4);
   const best = (await ratings.only(owner, ranked, (p) => p.m)).slice(0, MAX);
   if (best.length < MIN_SHOWN) return { because: [], how: 'watched', items: [] };
   const count = new Map(); // seed -> how many of these it's behind

@@ -27,6 +27,7 @@ import * as maintenance from './maintenance.js';
 import * as limits from './ratelimit.js';
 import * as accounts from './accounts.js';
 import * as ratings from './ratings.js';
+import * as languages from './languages.js';
 import * as relay from './relay.js';
 import * as relayUsage from './relayusage.js';
 import * as passwords from './passwordmap.js';
@@ -378,6 +379,12 @@ async function accountAction(req, id, action) {
     accounts.setMaxRating(id, max || null);
     return { ok: true };
   }
+  if (action === 'language') {
+    const language = String((await body(req)).language || '');
+    if (language && !Object.hasOwn(languages.CHOICES, language)) throw Object.assign(new Error('Unknown language'), { status: 400 });
+    accounts.setLanguage(id, language || null);
+    return { ok: true };
+  }
   const fn = { approve: accounts.approve, suspend: accounts.suspend, resume: accounts.resume, unlock: accounts.unlock }[action];
   if (!fn) throw Object.assign(new Error('no route'), { status: 404 });
   fn(id);
@@ -547,6 +554,7 @@ export async function handle(req, res, url) {
     if (route === 'accounts' && req.method === 'GET') {
       const devices = getSettings().devices || [];
       return json(res, 200, {
+        languages: languages.CHOICES,
         accounts: accounts.list().map((a) => {
           const mine = devices.filter((d) => d.accountId === a.id);
           const seen = Math.max(0, ...mine.map((d) => lastSeen.get(d.id)?.at || 0));

@@ -169,6 +169,13 @@ export const setMaxRating = (id, rating) => change(id, (a) => {
   console.log(`[accounts] rating limit for ${a.email}: ${rating || 'none'}`);
 });
 
+/** Only suggest titles in this language (one of languages.js CHOICES), or null for all. */
+export const setLanguage = (id, language) => change(id, (a) => {
+  if (language) a.language = language;
+  else delete a.language;
+  console.log(`[accounts] language for ${a.email}: ${language || 'all'}`);
+});
+
 export async function setCode(id, code) {
   const c = checkNewCode(code);
   const codeHash = await hashCode(c);

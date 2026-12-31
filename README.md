@@ -103,6 +103,11 @@ Home, lists, search, recommendations, their watch list, the library, releases an
 - NC-17 is only shown without a limit. Ratings come from TMDB.
 - The limit belongs to the account, so someone could still sign in with another person's email and code.
 
+**Language:** next to each person you can also choose one language, so Home's lists, films and TV,
+search and recommendations only offer titles made in it (the default is all languages). It goes by a
+title's original language on TMDB, so a dubbed foreign show counts as foreign. It's a preference, not a
+lock: what someone already watches, their watch list and the library stay as they are.
+
 - Each address can make 2 requests a day (mistakes in the form don't count), and at most 50 can
   wait for approval at once. The page answers the same whether or not an email already has an
   account.
