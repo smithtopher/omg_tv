@@ -8,7 +8,8 @@
 //
 // With a password map (passwordmap.js) the relay has to read the login to swap the password. Then it
 // ends the download app's SSL itself, with the certificate in the settings folder (relay-cert.pem and
-// relay-key.pem), and makes its own, verified SSL connection to the provider.
+// relay-key.pem), and makes its own, verified SSL connection to the provider. Only then can the usage
+// list (relayusage.js) show file names; nothing else of what's read is kept.
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -18,6 +19,7 @@ import { config, events, getSettings } from './config.js';
 import { locate } from './geoip.js';
 import * as maintenance from './maintenance.js';
 import * as passwords from './passwordmap.js';
+import * as usage from './relayusage.js';
 
 export const DEFAULT_PORT = 5563;
 export const MAX_CONNECTIONS = 50;
@@ -135,8 +137,9 @@ function onConnection(raw) {
     s.on('close', close);
   }
   sock.on('data', (d) => { c.up += d.length; });
-  upstream.on('data', (d) => { c.down += d.length; });
-  if (swap) sock.pipe(passwords.swapper()).pipe(upstream);
+  const meter = usage.meter(ip, swap || !ssl);
+  upstream.on('data', (d) => { c.down += d.length; meter.data(d); });
+  if (swap) sock.pipe(passwords.swapper(meter.login)).pipe(upstream);
   else sock.pipe(upstream);
   upstream.pipe(sock);
 }

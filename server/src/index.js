@@ -20,6 +20,7 @@ import * as releases from './releases.js';
 import * as bad from './badreleases.js';
 import { clientIp } from './net.js';
 import * as activity from './activity.js';
+import * as relayUsage from './relayusage.js';
 import * as geoip from './geoip.js';
 import * as maintenance from './maintenance.js';
 import * as limits from './ratelimit.js';
@@ -522,6 +523,7 @@ geoip.refresh();
 const shutdown = () => {
   notify.stopping();
   activity.flush();
+  relayUsage.flush();
   hls.stopAll();
   process.exit(0);
 };

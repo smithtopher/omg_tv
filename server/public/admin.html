@@ -251,10 +251,17 @@
         <span class="msg" id="rMsg"></span>
       </div>
       <div id="rStatus" class="muted" style="margin-top:10px"></div>
+      <details id="ruBox" style="margin-top:12px">
+        <summary>Relay usage (last 30 days)</summary>
+        <table class="act hist"><tbody id="ruPeople"></tbody></table>
+        <table class="act hist"><tbody id="ruSessions"></tbody></table>
+        <p class="muted">File names are a best guess from the posts themselves, and only known while the relay decrypts (password map in use). Many posts use random names. Let the people using the relay know that this is kept.</p>
+        <div class="actions"><button id="ruClear">Clear relay usage</button><span class="msg" id="ruMsg"></span></div>
+      </details>
       <p style="margin:20px 0 6px"><b>Password map</b> <span class="opt">optional</span></p>
       <p class="muted">When a download app logs in through the relay with a password listed here, the provider gets the other one instead. Any other password is passed on as it is. The username isn't changed. Use long passwords: anyone with one of them and your username can use your account through the relay.</p>
       <div id="pwMap"></div>
-      <p class="muted">With entries here, the relay decrypts the connection to read the login, so with SSL it needs a certificate for this server's name: <code>relay-cert.pem</code> and <code>relay-key.pem</code> in the settings folder. The entries are kept there too, in <code>password-map.json</code>.</p>
+      <p class="muted">With entries here, the relay decrypts the connection to read the login, and notes who downloaded how much and the posted file names (Relay usage above). With SSL it needs a certificate for this server's name: <code>relay-cert.pem</code> and <code>relay-key.pem</code> in the settings folder. The entries are kept there too, in <code>password-map.json</code>.</p>
       <div class="actions">
         <button id="addPm">+ Add password</button>
         <button class="primary" id="savePm">Save password map</button>
@@ -412,7 +419,7 @@ function ixRow(ix = { name: '', url: '', enabled: true }) {
 }
 const readIx = (d) => ({ id: d.dataset.id || undefined, name: d.querySelector('.n').value, url: d.querySelector('.u').value, apiKey: d.querySelector('.k').value, enabled: d.querySelector('.e').checked });
 
-function pmRow(from = '') {
+function pmRow(from = '', name = '') {
   const d = document.createElement('div');
   d.className = 'pm';
   d.dataset.was = from;
@@ -420,14 +427,16 @@ function pmRow(from = '') {
     <div class="row">
       <div><label>Password from the app</label><input type="text" class="f" autocomplete="off" spellcheck="false"></div>
       <div><label>Password for the provider</label><input type="password" class="v" autocomplete="new-password"></div>
+      <div><label>Name <span class="opt">for relay usage</span></label><input type="text" class="w" autocomplete="off" maxlength="40"></div>
     </div>
     <div class="actions"><button class="r">Remove</button></div>`;
   d.querySelector('.f').value = from;
+  d.querySelector('.w').value = name;
   d.querySelector('.v').placeholder = keyPlaceholder(!!from);
   d.querySelector('.r').onclick = () => d.remove();
   return d;
 }
-const readPm = (d) => ({ was: d.dataset.was, from: d.querySelector('.f').value, to: d.querySelector('.v').value });
+const readPm = (d) => ({ was: d.dataset.was, from: d.querySelector('.f').value, to: d.querySelector('.v').value, name: d.querySelector('.w').value });
 
 function fill(s) {
   S = s;
@@ -445,7 +454,7 @@ function fill(s) {
   $('r-on').checked = !!s.relay?.enabled;
   $('r-port').value = s.relay?.port || 5563;
   $('r-conn').value = s.relay?.connections || 50;
-  $('pwMap').replaceChildren(...(s.passwordMap || []).map((m) => pmRow(m.from)));
+  $('pwMap').replaceChildren(...(s.passwordMap || []).map((m) => pmRow(m.from, m.name)));
   fillNotify(s.notify);
   $('tmdb').value = '';
   $('tmdb').placeholder = keyPlaceholder(s.tmdbKeySet, s.tmdbKeyHint);
@@ -517,6 +526,26 @@ $('importSab').onclick = (e) => busy(e.target, async () => {
 });
 
 $('saveR').onclick = (e) => busy(e.target, async () => { await save('rMsg', { relay: { enabled: $('r-on').checked, port: $('r-port').value, connections: $('r-conn').value } }); loadActivity().catch(() => {}); });
+
+async function loadRelayUsage() {
+  const r = await api('relay-usage');
+  const who = (x) => (x.who ? `<b>${esc(x.who)}</b><div class="sub">${where(x)}</div>` : where(x));
+  $('ruPeople').innerHTML = r.people.map((p) => `<tr><td>${who(p)}</td><td>${fmtBytes(p.day)}<div class="sub">24 hours</div></td><td>${fmtBytes(p.week)}<div class="sub">7 days</div></td><td>${fmtBytes(p.month)}<div class="sub">30 days</div></td></tr>`).join('')
+    || '<tr><td class="muted">Nothing yet.</td></tr>';
+  $('ruSessions').innerHTML = r.sessions.map((s) => {
+    const names = s.names.map(([n, b]) => `${esc(n)} <span class="sub">${fmtBytes(b)}</span>`);
+    if (s.more) names.push(`<span class="sub">other files, ${fmtBytes(s.more)}</span>`);
+    if (s.hidden) names.push(`<span class="sub">random names, ${fmtBytes(s.hidden)}</span>`);
+    return `<tr><td class="sub">${esc(new Date(s.start).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }))}<br>${s.active ? 'in progress' : fmtDur((s.end - s.start) / 1000)}</td>`
+      + `<td>${who(s)}</td><td>${fmtBytes(s.bytes)}</td><td style="overflow-wrap:anywhere">${names.join('<br>') || '<span class="sub">names not known</span>'}</td></tr>`;
+  }).join('');
+}
+const showRelayUsage = () => loadRelayUsage().then(() => say('ruMsg', ''), (err) => say('ruMsg', err.message, false));
+$('ruBox').ontoggle = () => { if ($('ruBox').open) showRelayUsage(); };
+$('ruClear').onclick = (e) => busy(e.target, async () => {
+  if (!confirm('Delete the relay usage list?')) return;
+  try { await api('relay-usage', { method: 'DELETE' }); await loadRelayUsage(); } catch (err) { say('ruMsg', err.message, false); }
+});
 
 $('addPm').onclick = () => $('pwMap').appendChild(pmRow());
 $('savePm').onclick = (e) => busy(e.target, async () => { await save('pmMsg', { passwordMap: [...document.querySelectorAll('.pm')].map(readPm) }); loadActivity().catch(() => {}); });

@@ -27,6 +27,7 @@ import * as maintenance from './maintenance.js';
 import * as limits from './ratelimit.js';
 import * as accounts from './accounts.js';
 import * as relay from './relay.js';
+import * as relayUsage from './relayusage.js';
 import * as passwords from './passwordmap.js';
 import * as notify from './notify.js';
 import * as badReleases from './badreleases.js';
@@ -490,6 +491,8 @@ export async function handle(req, res, url) {
       return json(res, 200, metrics.series(hours)), true;
     }
     if (route === 'history' && req.method === 'DELETE') { activity.clearHistory(); return json(res, 200, { ok: true }), true; }
+    if (route === 'relay-usage' && req.method === 'GET') return json(res, 200, relayUsage.report()), true;
+    if (route === 'relay-usage' && req.method === 'DELETE') { relayUsage.clear(); return json(res, 200, { ok: true }), true; }
     if (route === 'bad-releases' && req.method === 'GET') return json(res, 200, badReleases.list()), true;
     if (route === 'bad-releases/allow' && req.method === 'POST') { badReleases.allow(String((await body(req)).key || '')); return json(res, 200, badReleases.list()), true; }
     if (route === 'bad-releases' && req.method === 'DELETE') { badReleases.clear(); return json(res, 200, badReleases.list()), true; }

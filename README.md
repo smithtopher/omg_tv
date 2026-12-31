@@ -299,11 +299,19 @@ The relay has its own connection cap (extra ones are closed), drops connections 
 minutes, and closes everything in maintenance mode. The setup page shows who is connected, from
 where, and how much they downloaded.
 
+**Relay usage** on the setup page keeps 30 days of who downloaded how much (`relay-history.jsonl` in
+the settings folder, at most 2000 sessions after the daily clean-up). People are told apart by address,
+or by the name given to their password map entry. While the relay decrypts (see below), it also lists
+the names of the posted files; many posts use random names, which are only counted. Tell the people
+using your relay that this is kept.
+
 **Password map (optional).** Lets a download app log in with a password of your choosing instead of
 the provider's. Add pairs under Usenet relay on the setup page: when the app sends a password on the
 list, the provider gets the other one; any other password, and the username, are passed on as they
 are. The pairs are kept in plain text in `password-map.json` in the settings folder, as
-`{ "password from the app": "password for the provider" }`; edits by hand work without a restart.
+`{ "password from the app": "password for the provider" }`, or with a name for the usage list,
+`{ "password from the app": { "to": "password for the provider", "name": "Sam" } }`; edits by hand
+work without a restart. Versions up to 0.8.31 can't read entries with a name.
 Pick long passwords: one of them plus your username is enough to use your account through the relay.
 
 To read the login, the relay has to decrypt the connection while the map has entries (it opens its
