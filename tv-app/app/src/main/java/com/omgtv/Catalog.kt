@@ -783,8 +783,14 @@ private fun ShowDetails(m: Meta, resumeTick: Int) {
         if (seasons.size > 1) item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)) {
                 items(seasons, key = { it.number }) { s ->
-                    val pick = { season = s.number; nav.choice["season:${m.tmdbId}"] = s.number.toString(); picking = null; focusedOnce = true }
-                    if (s.number == current) Button(onClick = pick) { Text(s.name) } else OutlinedButton(onClick = pick) { Text(s.name) }
+                    val pick = { season = s.number; nav.choice["season:${m.tmdbId}"] = s.number.toString(); picking = null; focused = null; focusedOnce = true }
+                    // One button that changes its looks: swapping it for another kind dropped focus onto the tab bar.
+                    val on = s.number == current
+                    OutlinedButton(
+                        onClick = { if (!on) pick() },
+                        colors = if (on) ButtonDefaults.colors() else OutlinedButtonDefaults.colors(),
+                        border = if (on) ButtonDefaults.border() else OutlinedButtonDefaults.border(),
+                    ) { Text(s.name) }
                 }
             }
         }

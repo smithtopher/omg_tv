@@ -891,7 +891,7 @@ async function pageTv(id, season, rel) {
   const d = await api('GET', `/api/catalog/tv/${id}`);
   if (left()) return;
   const seasons = d.seasons || [];
-  const n = Number(season) || seasons[0]?.number || 1;
+  const n = season ? Number(season) : seasons[0]?.number ?? 1; // ('0': the specials)
   const eps = h('div', { class: 'eps' }, h('div', { class: 'spin' }));
   const tabs = h('div', { class: 'tabs', style: 'margin-top:22px' }, seasons.map((s) =>
     h('button', { class: s.number === n ? 'on' : '', onclick: () => (location.hash = `#/tv/${id}?s=${s.number}`) }, s.name || `Season ${s.number}`)));

@@ -299,8 +299,9 @@ export async function details(type, id) {
     };
     if (type === 'tv') {
       d.seasons = (r.seasons || [])
-        .filter((s) => s.season_number > 0 && s.episode_count > 0)
-        .map((s) => ({ number: s.season_number, name: s.name, episodes: s.episode_count, poster: img(s.poster_path, 'w342'), airDate: s.air_date || null }));
+        .filter((s) => s.season_number >= 0 && s.episode_count > 0)
+        .map((s) => ({ number: s.season_number, name: s.name, episodes: s.episode_count, poster: img(s.poster_path, 'w342'), airDate: s.air_date || null }))
+        .sort((a, b) => (a.number || Infinity) - (b.number || Infinity)); // season 0, the specials, last: players start on the first
       d.status = r.status || null;
     }
     return d;

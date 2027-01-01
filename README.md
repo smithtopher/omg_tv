@@ -167,6 +167,7 @@ you've watched it to the end; a show stays until you remove it.
 (click it in the browser, press OK on the TV), and when the episode ends the player offers the next
 one instead of closing. It never starts by itself. Meanwhile the server looks up the next episode's
 releases, so it starts quickly. After a season's last episode it offers the next season's first, if aired.
+Specials (Christmas episodes and the like) are the last choice in a show's seasons, and have no next episode.
 
 **Audio tracks** (both apps): when a release has several, the server picks one in your language
 (the browser's or TV's, or the last one you chose), else a track titled "Original", else the

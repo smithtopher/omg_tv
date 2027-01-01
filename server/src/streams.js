@@ -128,10 +128,10 @@ async function openRelease(rel, title) {
 
 /**
  * The episode after this one that has aired: the next in the season, else the first of the next
- * season. Null after the last aired episode. For the players' "Next episode" offer.
+ * season. Null after the last aired episode, and after specials (season 0), which have no order. For the players' "Next episode" offer.
  */
 export async function nextEpisode(t) {
-  if (t.type !== 'tv') return null;
+  if (t.type !== 'tv' || t.season === 0) return null;
   const today = new Date().toISOString().slice(0, 10);
   const aired = (e) => e.airDate && e.airDate <= today;
   const shape = (e) => ({ type: 'tv', tmdbId: t.tmdbId, season: e.season, episode: e.episode, name: e.name || '', still: e.still || null });

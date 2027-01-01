@@ -38,7 +38,8 @@
   @media (max-width: 640px) {
     #people tr, #pending tr { display: block; padding: 10px 0 }
     #people td, #pending td { display: block; width: auto; padding: 2px 0; text-align: left; white-space: normal }
-    #people td > button, #people td > select, #pending td > button, #pending td > select { margin: 6px 6px 0 0 }
+    #people td > button, #pending td > button, #people select, #pending select { margin: 6px 6px 0 0 }
+    #devices td { overflow-wrap: anywhere }
   }
   button { font: inherit; border-radius: 8px; padding: 8px 14px; cursor: pointer; border: 1px solid var(--line); background: var(--panel2); color: var(--fg) }
   button:hover { border-color: var(--acc) }
@@ -61,7 +62,9 @@
   .pill.acc { color: var(--acc); border-color: var(--acc); font-weight: 600 }
   .devices td:last-child { text-align: right; white-space: nowrap }
   .devices td button { margin-left: 6px }
-  #people td:last-child, #pending td:last-child { white-space: normal; width: 62% }
+  #people td > button, #pending td > button, #people select, #pending select { margin: 3px 0 3px 6px }
+  #people td:first-child, #pending td:first-child { overflow-wrap: anywhere; white-space: normal }
+  #people .muted, #pending .muted { font-size: 13px; margin-top: 2px }
   #people td > button, #people td > select, #pending td > button, #pending td > select { margin: 3px 0 3px 6px }
   .hist td { font-size: 13px; padding: 5px 10px 5px 0 }
   #maintBox.on { border-color: var(--bad) }
@@ -691,6 +694,12 @@ const languageSelect = (a) => choice(a, 'Language of titles', a.language, [['', 
   (language) => act(a, 'language', { body: { language } }),
   (v) => (v ? `${a.email} is now only offered titles in ${LANGUAGES[v]}` : `${a.email} is offered titles in all languages`));
 
+function menus(a) {
+  const d = document.createElement('div');
+  d.append(ratingSelect(a), languageSelect(a));
+  return d;
+}
+
 async function loadPeople() {
   const { accounts, languages } = await api('accounts');
   LANGUAGES = languages;
@@ -702,10 +711,9 @@ async function loadPeople() {
 
   $('pending').replaceChildren(...pending.map((a) => {
     const tr = document.createElement('tr');
-    tr.innerHTML = `<td><b>${esc(a.email)}</b></td><td class="muted">asked ${esc(ago(a.requested))} from ${esc(a.location || 'unknown location')} <span class="sub">${esc(a.ip || '')}</span></td><td></td>`;
+    tr.innerHTML = `<td><b>${esc(a.email)}</b><div class="muted">asked ${esc(ago(a.requested))}<br>from ${esc(a.location || 'unknown location')} <span class="sub">${esc(a.ip || '')}</span></div></td><td></td>`;
     tr.lastChild.append(
-      ratingSelect(a),
-      languageSelect(a),
+      menus(a),
       btn('Approve', () => act(a, 'approve'), true),
       btn('Decline', () => confirm(`Decline ${a.email}? They may ask again.`) ? act(a, 'decline') : false),
     );
@@ -716,10 +724,9 @@ async function loadPeople() {
     const tr = document.createElement('tr');
     const pills = [a.status === 'suspended' && '<span class="pill bad">suspended</span>', a.locked && '<span class="pill bad">locked: too many wrong codes</span>'].filter(Boolean).join(' ');
     const seen = a.lastSeen ? `seen ${ago(a.lastSeen)}` : 'not seen since the server started';
-    tr.innerHTML = `<td><b>${esc(a.email)}</b> ${pills}</td><td class="muted">since ${esc(day(a.decided || a.requested))} · ${a.devices} device${a.devices === 1 ? '' : 's'}${a.devices ? ' · ' + esc(seen) : ''}</td><td></td>`;
+    tr.innerHTML = `<td><b>${esc(a.email)}</b> ${pills}<div class="muted">since ${esc(day(a.decided || a.requested))} · ${a.devices} device${a.devices === 1 ? '' : 's'}${a.devices ? `<br>${esc(seen)}` : ''}</div></td><td></td>`;
     tr.lastChild.append(
-      ratingSelect(a),
-      languageSelect(a),
+      menus(a),
       a.locked ? btn('Unlock', () => act(a, 'unlock')) : '',
       a.status === 'approved' ? Object.assign(document.createElement('button'), {
         textContent: 'View as', title: 'Open the browser player as this person sees it, in a new tab. Nothing of theirs is changed.',

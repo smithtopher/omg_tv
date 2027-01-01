@@ -193,6 +193,9 @@ export async function movieSearch({ imdbid, q, limit = 100 }) {
 }
 
 /** TV releases: by TVDB id + season/episode where supported, else "Show S01E02". */
+/** TV releases by words in their name only. */
+export const tvNamed = (q, limit = 100) => callAll(async () => ({ t: 'search', q, cat: CATEGORIES.tv, limit }), { enrichMeta: false });
+
 export async function tvSearch({ tvdbid, q, season, ep, limit = 100 }) {
   const text = q ? { t: 'search', q: `${q} ${sxe(season, ep)}`, cat: CATEGORIES.tv, limit } : null;
   return callAll(async (ix) => {

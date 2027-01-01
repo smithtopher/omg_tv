@@ -26,14 +26,16 @@ function groups(owner) {
     const g = groupOf(e);
     if (!out.has(g)) out.set(g, { key: g, latest: e, ids: [] });
     out.get(g).ids.push(e.id);
+    if (e.title.season > 0 && !e.hidden) out.get(g).regular ||= e;
   }
   return [...out.values()].filter((g) => !g.latest.hidden);
 }
 
 async function card(owner, g) {
-  const e = g.latest;
+  // After a finished special (season 0), a show carries on from its latest normal episode.
+  const e = g.latest.title.season === 0 && g.latest.watched && g.regular ? g.regular : g.latest;
   const t = e.title;
-  const base = { key: g.key, at: e.at, position: e.position || 0, duration: e.duration || null, watched: !!e.watched };
+  const base = { key: g.key, at: g.latest.at, position: e.position || 0, duration: e.duration || null, watched: !!e.watched };
   if (t.type === 'library') {
     const item = library.get(e.id);
     if (!item) return null; // the file is gone
@@ -52,7 +54,7 @@ async function card(owner, g) {
   // The next one, from wherever this person got to in it (usually the start).
   const np = progress.get(owner, idFor(n));
   return {
-    ...show, key: g.key, at: e.at, season: n.season, episode: n.episode, episodeName: n.name, still: n.still,
+    ...show, key: g.key, at: g.latest.at, season: n.season, episode: n.episode, episodeName: n.name, still: n.still,
     position: np && !np.watched ? np.position || 0 : 0, duration: np?.duration || null, watched: false, row: 'continue', action: 'next',
   };
 }

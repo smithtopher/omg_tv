@@ -1,5 +1,6 @@
 // Find and rank indexer releases for a TMDB title, for "press play and it just works".
 import * as nzb from './newznab.js';
+import * as tmdb from './tmdb.js';
 
 const norm = (s) => String(s || '').toLowerCase().replace(/&/g, 'and').replace(/[^a-z0-9]+/g, ' ').trim();
 
@@ -51,18 +52,47 @@ export async function forMovie(d, caps) {
     .sort((a, b) => b.score - a.score);
 }
 
+// Specials (season 0) are numbered differently everywhere, and often posted as S02E00 or without a
+// number ("Father.Ted.S02.A.Christmassy.Ted"), so they're also looked for by name.
+const words = (s) => norm(String(s || '').replace(/['’`]/g, ''));
+const PLAIN = /\b(a|an|and|the|of|new|years?|eve|day|christmas|xmas|halloween|easter|holiday|special|specials|episode|part|pilot|\d+)\b/g;
+
+/** Is this release the special called `e.name`? */
+export function isSpecial(rel, show, e) {
+  const { season, episode } = rel.parsed;
+  if (season > 0 && episode > 0) return false; // a normal episode
+  const t = words(rel.title), s = words(show);
+  if (!t.startsWith(`${s} `) && !t.startsWith(`${s.replace(/^the /, '')} `)) return false;
+  let name = words(e.name);
+  if (name.startsWith(`${s} `)) name = name.slice(s.length + 1);
+  if (!name || !` ${t.slice(s.length - (t.startsWith(`${s} `) ? 0 : 4))} `.includes(` ${name} `)) return false;
+  // "Christmas Special" says nothing by itself: then the year has to be right too.
+  return name.replace(PLAIN, '').replace(/ /g, '').length >= 4 || (!!e.airDate && t.includes(` ${e.airDate.slice(0, 4)} `));
+}
+
+async function specialsByName(d, episode, caps) {
+  const e = (await tmdb.season(d.tmdbId, 0)).find((x) => x.episode === episode);
+  if (!e?.name) return [];
+  const show = words(d.title), name = words(e.name);
+  const found = await nzb.tvNamed(name.startsWith(`${show} `) ? name : `${show} ${name}`);
+  return found.filter((r) => isSpecial(r, d.title, e))
+    .map((r) => ({ ...publicShape(r), pack: false, score: score(r, caps, { expectBytes: (e.runtime || d.runtime || 45) * 60e6 }) + 25 })); // surer than the number
+}
+
 export async function forEpisode(d, season, episode, caps) {
-  const [eps, packs] = await Promise.all([
+  const [eps, packs, named] = await Promise.all([
     nzb.tvSearch({ tvdbid: d.tvdbId, q: d.title, season, ep: episode }),
     nzb.tvSearch({ tvdbid: d.tvdbId, q: d.title, season }).catch(() => []),
+    season === 0 ? specialsByName(d, episode, caps).catch(() => []) : [],
   ]);
   const okTitle = (r) => d.tvdbId || titleMatches(r, d.title);
+  const byName = new Set(named.map((r) => r.id));
   const single = eps
-    .filter((r) => r.parsed.season === season && r.parsed.episode === episode && okTitle(r))
+    .filter((r) => !byName.has(r.id) && r.parsed.season === season && r.parsed.episode === episode && okTitle(r))
     .map((r) => ({ ...publicShape(r), pack: false, score: score(r, caps, { expectBytes: (d.runtime || 45) * 60e6 }) }));
-  const seen = new Set(single.map((r) => r.id));
+  const seen = new Set([...byName, ...single.map((r) => r.id)]);
   const packed = packs
     .filter((r) => !seen.has(r.id) && r.parsed.season === season && r.parsed.episode == null && okTitle(r))
     .map((r) => ({ ...publicShape(r), pack: true, score: score(r, caps, { expectBytes: 15e9 }) - 10 }));
-  return [...single, ...packed].sort((a, b) => b.score - a.score);
+  return [...named, ...single, ...packed].sort((a, b) => b.score - a.score);
 }
